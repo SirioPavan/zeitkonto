@@ -49,3 +49,4 @@ summary{font:700 25px/1.1 C,sans-serif;cursor:pointer;min-height:32px}details[op
 .pt{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}.pt b{font:700 36px/1 C,sans-serif;color:#1c6b3c}.pot .bar{margin-top:6px}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:8px 0;border-top:1px solid var(--line)}th{border:0;padding-top:0;font-weight:600;font-size:15px;color:var(--soft)}th:first-child,td:first-child{text-align:left}
 .mini{min-height:44px;padding:6px 12px;font-size:15px}
+.inst{min-height:56px;color:var(--board);font-size:18px}

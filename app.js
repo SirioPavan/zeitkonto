@@ -3,7 +3,7 @@ const API='https://bifrdnipszuoxaorqqnr.supabase.co/rest/v1/rpc/zk_',KEY='sb_pub
 const $=q=>document.querySelector(q),app=$('#app'),sheet=$('#sheet');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const store={get(k){try{return localStorage.getItem('zk_'+k)}catch{return null}},set(k,v){try{v==null?localStorage.removeItem('zk_'+k):localStorage.setItem('zk_'+k,v)}catch{}}};
-let token=store.get('token'),S=null,offset=0,offline=false,busy=false,alarmFor=null,openSet=false,edit={},seq=0;
+let token=store.get('token'),S=null,offset=0,offline=false,busy=false,alarmFor=null,openSet=false,inst=null,edit={},seq=0;
 const MSG={KEIN_ZUGANG:'Dieses Gerät ist nicht mehr verbunden.',NUR_ELTERN:'Das dürfen nur die Eltern.',CODE_UNGUELTIG:'Dieser Code ist falsch, abgelaufen oder schon benutzt.',KEINE_ZEIT:'Für heute ist keine Zeit mehr übrig.',ZU_VIELE:'Es warten schon 12 Meldungen. Zuerst müssen die Eltern prüfen.',ZU_WENIG:'Dafür reichen die Punkte im Ausflugstopf noch nicht.',NAME:'Bitte einen Namen eingeben.',EIGENES_GERAET:'Das eigene Gerät kannst du nicht entfernen.'};
 async function call(f,a={}){
   let r;try{r=await fetch(API+f,{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify(a)})}catch{throw{net:true}}
@@ -60,13 +60,13 @@ function render(){
   if(!token){app.className='';if($('#pair'))return;app.innerHTML=`<section class="card" style="max-width:440px;margin:8vh auto 0;width:100%"><h2>Gerät verbinden</h2><p>Gib den Code ein, den du bekommen hast. Jeder Code gilt nur einmal.</p><form id="pair" style="display:grid;gap:14px"><label>Code<input id="code" autocomplete="off" autocapitalize="characters" value="${esc(hashCode())}"></label><button class="pri">Verbinden</button></form></section>`;return}
   if(!S){app.className='';app.innerHTML='<section class="board"><div class="cap">Zeitkonto wird geladen …</div></section>';return}
   const f=document.activeElement,fk=f&&f.dataset&&f.dataset.a?[f.dataset.a,f.dataset.id]:null;
-  app.className='two';app.innerHTML=(offline?'<div class="off">Keine Verbindung. Du siehst den letzten Stand.</div>':'')+(S.role==='kind'?kid():parent());
+  app.className='two';app.innerHTML=(offline?'<div class="off">Keine Verbindung. Du siehst den letzten Stand.</div>':'')+(inst?'<button class="off inst" data-a="install">Zeitkonto auf dem Startbildschirm installieren</button>':'')+(S.role==='kind'?kid():parent());
   if(fk){const e=[...app.querySelectorAll(`[data-a="${fk[0]}"]`)].find(x=>x.dataset.id===fk[1]);e&&e.focus({preventScroll:true})}
   const d=$('#set');if(d)d.ontoggle=()=>openSet=d.open;tick()}
 function dlg(html,submit){sheet.innerHTML=`<form>${html}</form>`;sheet.querySelector('form').onsubmit=async e=>{e.preventDefault();if(!submit||await submit())sheet.close()};if(!sheet.open)sheet.showModal()}
 const cancel=(t='Abbrechen')=>`<button type="button" data-a="close">${t}</button>`,val=id=>+document.querySelector(`[data-step="${id}"]`).dataset.v;
 const A={
- close(){sheet.close()},start(){try{beep.c=beep.c||new (window.AudioContext||window.webkitAudioContext)();beep.c.resume()}catch{}act('start')},stop(){act('stop',{},'Gestoppt.')},
+ close(){sheet.close()},async install(){const p=inst;if(!p)return;inst=null;try{await p.prompt();const c=await p.userChoice;if(c&&c.outcome==='accepted')toast('Wird installiert. Das Symbol erscheint gleich.')}catch{toast('Installieren hat nicht geklappt.')}render()},start(){try{beep.c=beep.c||new (window.AudioContext||window.webkitAudioContext)();beep.c.resume()}catch{}act('start')},stop(){act('stop',{},'Gestoppt.')},
  unclaim(id){act('unclaim',{p_id:id},'Zurückgezogen.')},
  claim(id){const a=S.activities.find(x=>x.id===id),z=a.mode==='zeit',g=m=>`Das gibt ${pts(z?Math.floor(m*a.value/30):a.value)}`;
   dlg(`<h2>${esc(a.emoji)} ${esc(a.name)}</h2>${z?`<div>Wie lange hast du das gemacht?</div>${stepper('m',30,5,5,240)}`:'<p>Hast du das fertig gemacht?</p>'}<div class="gain">${g(30)}</div><p class="soft">Mama oder Papa prüfen das noch. 1 Punkt ist 1 Minute Bildschirmzeit für heute.</p><div class="row">${cancel()}<button class="pri">Melden</button></div>`,()=>act('claim',{p_activity:id,p_minutes:z?val('m'):null},'Gemeldet! Jetzt wird geprüft.'));
@@ -90,6 +90,7 @@ const A={
 document.addEventListener('click',e=>{const st=e.target.closest('[data-d]');if(st){const w=st.closest('[data-step]'),x=w.dataset,v=Math.max(+x.lo,Math.min(+x.hi,+x.v+x.s*st.dataset.d));x.v=v;w.querySelector('b').textContent=v+' '+x.u;const k=x.step;if(k.startsWith('c:'))edit[k.slice(2)]=v;else if(k==='free'||k==='max')edit[k]=v;else if(k==='m'&&sheet.onstep)sheet.onstep(v);return}
  const b=e.target.closest('[data-a]');if(b&&!b.disabled)A[b.dataset.a](b.dataset.id)});
 document.addEventListener('submit',async e=>{if(e.target.id!=='pair')return;e.preventDefault();if(busy)return;busy=true;try{const r=await call('pair',{p_code:$('#code').value});token=r.token;store.set('token',token);history.replaceState(null,'',location.pathname);render()}catch(x){fail(x)}finally{busy=false}poll()});
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();inst=e;if(S&&token)render()});addEventListener('appinstalled',()=>{inst=null;if(S&&token)render()});
 document.addEventListener('visibilitychange',poll);addEventListener('online',poll);setInterval(poll,10000);setInterval(tick,500);
 if(token){try{S=JSON.parse(store.get('state'));if(S)offset=0}catch{}}
 render();poll();

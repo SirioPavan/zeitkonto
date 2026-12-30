@@ -1,4 +1,4 @@
-const C='zeitkonto-2',F=['./','style.css','app.js','manifest.webmanifest','icon-192.png','fonts/barlow-latin-500-normal.woff2','fonts/barlow-latin-600-normal.woff2','fonts/barlow-condensed-latin-600-normal.woff2','fonts/barlow-condensed-latin-700-normal.woff2'];
+const C='zeitkonto-3',F=['./','style.css','app.js','manifest.webmanifest','icon-192.png','fonts/barlow-latin-500-normal.woff2','fonts/barlow-latin-600-normal.woff2','fonts/barlow-condensed-latin-600-normal.woff2','fonts/barlow-condensed-latin-700-normal.woff2'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(F)).then(()=>skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith('zeitkonto-')&&x!==C).map(x=>caches.delete(x)))).then(()=>clients.claim())));
 // Netz zuerst, Zwischenspeicher nur ohne Verbindung. Datenbankanfragen bleiben unberuehrt.
