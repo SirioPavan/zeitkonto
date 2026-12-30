@@ -40,7 +40,7 @@ public class Main extends Activity {
     w.loadUrl(URL);
   }
   @Override protected void onPause() { super.onPause(); w.onPause(); }
-  @Override protected void onResume() { super.onResume(); w.onResume(); later(); }
+  @Override protected void onResume() { super.onResume(); w.onResume(); later(); Update.check(this); }
   @Override protected void onDestroy() { h.removeCallbacksAndMessages(null); if (box != null) box.dismiss(); w.destroy(); super.onDestroy(); }
 
   @Override protected void onStart() { super.onStart(); Guard.start(this); }
@@ -56,17 +56,26 @@ public class Main extends Activity {
       @Override public void onReceiveValue(String v) {
         try {
           org.json.JSONArray a = new org.json.JSONArray(v);
-          if (!"kind".equals(a.getString(1)) || a.getString(0).isEmpty()) return;
+          if (a.getString(0).isEmpty()) return; // erst verbinden
+          if (!"kind".equals(a.getString(1))) { if (!a.getString(1).isEmpty()) updates("Einmalig einschalten"); return; }
           SharedPreferences p = Guard.prefs(Main.this);
-          if (!a.getString(0).equals(p.getString("token", null))) { p.edit().clear().putString("token", a.getString(0)).apply(); Guard.start(Main.this); }
+          if (!a.getString(0).equals(p.getString("token", null))) { Guard.forget(p); p.edit().putString("token", a.getString(0)).apply(); Guard.start(Main.this); }
           setup();
         } catch (Exception e) { android.util.Log.w("Zeitkonto", "Einrichtung", e); }
       }
     });
   }
   /** Eine fehlende Erlaubnis nach der anderen. Die Abdeckung kommt zuletzt, weil danach die Einstellungen gesperrt sind. */
+  private boolean updates(String title) {
+    if (isFinishing() || (box != null && box.isShowing())) return true;
+    if (Update.allowed(this)) { Update.check(this); return false; }
+    if (Guard.prefs(this).getBoolean("updAsked", false)) return false;
+    ask(title + ": Updates", "Erlaube Zeitkonto, seine eigenen Updates zu installieren. Danach geht das bei jedem Start von selbst.", "updates");
+    return true;
+  }
   private void setup() {
     if (isFinishing() || (box != null && box.isShowing())) return;
+    if (updates("Vorab")) return;
     boolean bat = ((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName()), skip = Guard.prefs(this).getBoolean("batAsked", false);
     if (!bat && !skip) ask("Schritt 1 von 3: Akku", "Zeitkonto muss im Hintergrund laufen, damit es die Zeit misst. Bitte gleich «Zulassen» wählen.", "battery");
     else if (!Guard.usage(this)) ask("Schritt 2 von 3: Nutzungsdaten", "In der Liste «Zeitkonto» antippen und den Zugriff erlauben. Danach mit «Zurück» hierher.", "usage");
@@ -84,7 +93,7 @@ public class Main extends Activity {
   }
   private void ask(String title, String text, final String what) {
     AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(title).setMessage("Für die Eltern. " + text).setCancelable(false)
-      .setPositiveButton("Öffnen", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int i) { h.removeCallbacks(check); if ("battery".equals(what)) Guard.prefs(Main.this).edit().putBoolean("batAsked", true).apply(); new Bridge().ask(what); } });
+      .setPositiveButton("Öffnen", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int i) { h.removeCallbacks(check); if ("updates".equals(what)) Guard.prefs(Main.this).edit().putBoolean("updAsked", true).apply(); if ("battery".equals(what)) Guard.prefs(Main.this).edit().putBoolean("batAsked", true).apply(); new Bridge().ask(what); } });
     if (!"battery".equals(what)) b.setNeutralButton("Schalter ist grau", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int i) {
       Toast.makeText(Main.this, "Oben rechts ⋮ antippen, dann «Eingeschränkte Einstellungen zulassen»", Toast.LENGTH_LONG).show(); h.removeCallbacks(check); new Bridge().ask("info"); } });
     box = b.show();
@@ -97,8 +106,8 @@ public class Main extends Activity {
   private class Bridge {
     @JavascriptInterface public void state(String token, boolean child, boolean lock, double ends, double now, double left) {
       SharedPreferences p = Guard.prefs(Main.this);
-      if (!child || token == null || token.isEmpty()) { if (p.contains("token")) p.edit().clear().apply(); return; }
-      if (!token.equals(p.getString("token", null))) p.edit().clear().putString("token", token).apply();
+      if (!child || token == null || token.isEmpty()) { if (p.contains("token")) Guard.forget(p); return; }
+      if (!token.equals(p.getString("token", null))) { Guard.forget(p); p.edit().putString("token", token).apply(); }
       runOnUiThread(new Runnable() { @Override public void run() { Guard.start(Main.this); } }); // gleicht sofort ab, z. B. nach neuen Punkten
     }
     @JavascriptInterface public String perms() {
@@ -110,6 +119,7 @@ public class Main extends Activity {
         if ("usage".equals(what)) open(Settings.ACTION_USAGE_ACCESS_SETTINGS, false);
         else if ("overlay".equals(what)) open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, true);
         else if ("battery".equals(what)) open(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, true);
+        else if ("updates".equals(what)) open("android.settings.MANAGE_UNKNOWN_APP_SOURCES", true);
         else if ("info".equals(what)) open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, true);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0 && "battery".equals(what)) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
       } });

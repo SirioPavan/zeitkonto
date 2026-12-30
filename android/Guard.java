@@ -17,6 +17,7 @@ import org.json.JSONObject;
 /** Misst die Bildschirmzeit selbst und sperrt, sobald sie aufgebraucht ist. Laeuft nur auf dem Kindergeraet. */
 public class Guard extends Service {
   static final String API = "https://bifrdnipszuoxaorqqnr.supabase.co/rest/v1/rpc/zk_ping", KEY = "sb_publishable_MsbipBqPIbcJ5PjBvO87oA_LNAivxPS";
+  static volatile long installUntil; // Rueckfrage eines eigenen Updates nicht abdecken
   private final Handler h = new Handler(Looper.getMainLooper());
   private final Set<String> free = new HashSet<String>(), blocked = new HashSet<String>();
   private final Rules.Meter m = new Rules.Meter();
@@ -24,6 +25,11 @@ public class Guard extends Service {
   private String fg; private long seen, nextPing, lastTick, carry, saved; private volatile boolean pinging; private boolean dead, warned; private String shown = "";
 
   static SharedPreferences prefs(Context c) { return c.getSharedPreferences("guard", MODE_PRIVATE); }
+  /** Vergisst Verbindung und Zaehler, behaelt aber, was die Eltern bei der Einrichtung schon beantwortet haben. */
+  static void forget(SharedPreferences p) {
+    boolean u = p.getBoolean("updAsked", false), b = p.getBoolean("batAsked", false), w = p.getBoolean("pinAsked", false);
+    p.edit().clear().putBoolean("updAsked", u).putBoolean("batAsked", b).putBoolean("pinAsked", w).commit();
+  }
   static boolean usage(Context c) {
     AppOpsManager a = (AppOpsManager) c.getSystemService(APP_OPS_SERVICE);
     return a.checkOpNoThrow("android:get_usage_stats", android.os.Process.myUid(), c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
@@ -104,6 +110,7 @@ public class Guard extends Service {
     if (lock && ready && !warned && rest > 0 && rest <= 300) { warned = true; Toast.makeText(this, "Noch " + Math.max(1, (rest + 59) / 60) + " Min. Bildschirmzeit", Toast.LENGTH_LONG).show(); }
     display(rest);
     int c = ready ? Rules.cover(lock, true, rest, fg, free, blocked) : Rules.NONE;
+    if (up < installUntil && fg != null && fg.endsWith("packageinstaller")) c = Rules.NONE;
     if (c == Rules.NONE) hide(); else show(c == Rules.OVER ? "Deine Bildschirmzeit ist um" : "Die Einstellungen sind gesperrt");
   }
 
@@ -147,14 +154,14 @@ public class Guard extends Service {
         c = (HttpURLConnection) new URL(API).openConnection();
         c.setConnectTimeout(6000); c.setReadTimeout(6000); c.setRequestMethod("POST"); c.setDoOutput(true);
         c.setRequestProperty("apikey", KEY); c.setRequestProperty("Content-Type", "application/json");
-        OutputStream o = c.getOutputStream(); o.write(new JSONObject().put("p_token", token).put("p_ok", ready).put("p_day", day.isEmpty() ? JSONObject.NULL : day).put("p_total", asked).put("p_ver", 5).toString().getBytes("UTF-8")); o.close();
+        OutputStream o = c.getOutputStream(); o.write(new JSONObject().put("p_token", token).put("p_ok", ready).put("p_day", day.isEmpty() ? JSONObject.NULL : day).put("p_total", asked).put("p_ver", Update.allowed(Guard.this) || p.getBoolean("updAsked", false) ? 6 : 0).toString().getBytes("UTF-8")); o.close();
         boolean ok = c.getResponseCode() == 200;
         InputStream in = ok ? c.getInputStream() : c.getErrorStream();
         String s = ""; if (in != null) { Scanner q = new Scanner(in, "UTF-8").useDelimiter("\\A"); if (q.hasNext()) s = q.next(); }
         if (ok) {
           final JSONObject j = new JSONObject(s);
           h.post(new Runnable() { @Override public void run() { answer(token, old, asked, j); } });
-        } else if (s.contains("KEIN_ZUGANG") && token.equals(p.getString("token", null))) p.edit().clear().apply(); // Geraet entfernt: Sperre endet
+        } else if (s.contains("KEIN_ZUGANG") && token.equals(p.getString("token", null))) forget(p); // Geraet entfernt: Sperre endet
       } catch (Exception e) { android.util.Log.i("Zeitkonto", "Keine Verbindung"); }
       finally { if (c != null) c.disconnect(); pinging = false; }
     } }).start();

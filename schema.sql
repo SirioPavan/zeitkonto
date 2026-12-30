@@ -399,7 +399,7 @@ declare d zk.devices := zk.auth(p_token); t date := zk.heute(); have int; u int;
 begin
   update zk.devices set guard_seen=now(), guard_ok=p_ok and p_total is not null where id=d.id and role='kind';
   -- Einmalig: sobald das Tablet bereit ist, schaltet sich die Automatik ein
-  if kid and p_ok and coalesce(p_ver,0)>=5 then update zk.settings set lock_on=true, lock_armed=false where id=1 and lock_armed; end if;
+  if kid and p_ok and coalesce(p_ver,0)>=6 then update zk.settings set lock_on=true, lock_armed=false where id=1 and lock_armed; end if;
   -- Gemeldet wird die Tagessumme, darum zaehlt eine wiederholte Meldung nie doppelt
   if kid and p_total between 0 and 86400 and p_day between t-1 and t then
     select auto_total into have from zk.sessions where day=p_day and auto_total is not null;
