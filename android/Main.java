@@ -47,10 +47,8 @@ public class Main extends Activity {
     @JavascriptInterface public void state(String token, boolean child, boolean lock, double ends, double now, double left) {
       SharedPreferences p = Guard.prefs(Main.this);
       if (!child || token == null || token.isEmpty()) { if (p.contains("token")) p.edit().clear().apply(); return; }
-      boolean fresh = !token.equals(p.getString("token", null));
-      if (fresh) p.edit().putString("token", token).apply();
-      Guard.save(p, lock, (long) ends, (long) now, (long) left);
-      if (fresh) runOnUiThread(new Runnable() { @Override public void run() { Guard.start(Main.this); } });
+      if (!token.equals(p.getString("token", null))) p.edit().clear().putString("token", token).apply();
+      runOnUiThread(new Runnable() { @Override public void run() { Guard.start(Main.this); } }); // gleicht sofort ab, z. B. nach neuen Punkten
     }
     @JavascriptInterface public String perms() {
       boolean bat = ((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName());

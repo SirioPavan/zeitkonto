@@ -14,13 +14,14 @@ import java.io.*;
 import java.net.*;
 import java.util.*;
 import org.json.JSONObject;
-/** Tablet-Sperre: ohne laufende Bildschirmzeit ist nur Zeitkonto bedienbar. Laeuft nur auf dem Kindergeraet. */
+/** Misst die Bildschirmzeit selbst und sperrt, sobald sie aufgebraucht ist. Laeuft nur auf dem Kindergeraet. */
 public class Guard extends Service {
   static final String API = "https://bifrdnipszuoxaorqqnr.supabase.co/rest/v1/rpc/zk_ping", KEY = "sb_publishable_MsbipBqPIbcJ5PjBvO87oA_LNAivxPS";
   private final Handler h = new Handler(Looper.getMainLooper());
-  private final Set<String> free = new HashSet<String>();
+  private final Set<String> free = new HashSet<String>(), blocked = new HashSet<String>();
+  private final Rules.Meter m = new Rules.Meter();
   private SharedPreferences p; private WindowManager wm; private View cover; private TextView text;
-  private String fg; private long seen, nextPing, warnedFor; private volatile boolean pinging; private boolean dead;
+  private String fg; private long seen, nextPing, lastTick, carry, saved; private volatile boolean pinging; private boolean dead, warned;
 
   static SharedPreferences prefs(Context c) { return c.getSharedPreferences("guard", MODE_PRIVATE); }
   static boolean usage(Context c) {
@@ -41,10 +42,11 @@ public class Guard extends Service {
     super.onCreate();
     p = prefs(this); wm = (WindowManager) getSystemService(WINDOW_SERVICE);
     startForeground(1, note());
+    load();
     h.post(tick);
   }
   @Override public int onStartCommand(Intent i, int f, int id) { startForeground(1, note()); nextPing = 0; return START_STICKY; }
-  @Override public void onDestroy() { dead = true; h.removeCallbacksAndMessages(null); hide(); super.onDestroy(); }
+  @Override public void onDestroy() { dead = true; keep(); h.removeCallbacksAndMessages(null); hide(); super.onDestroy(); }
 
   private Notification note() {
     Notification.Builder b = new Notification.Builder(this);
@@ -63,20 +65,45 @@ public class Guard extends Service {
     if (!dead) h.postDelayed(this, 800);
   } };
 
+  private void load() {
+    m.day = p.getString("day", ""); m.total = p.getLong("total", 0); m.sent = p.getLong("sent", 0); m.left = p.getLong("left", 0); m.free = p.getLong("free", 0);
+    m.pday = p.getString("pday", ""); m.ptotal = p.getLong("ptotal", 0);
+  }
+  private void keep() {
+    if (p.getString("token", null) == null) return;
+    p.edit().putString("day", m.day).putLong("total", m.total).putLong("sent", m.sent).putLong("left", m.left).putLong("free", m.free).putString("pday", m.pday).putLong("ptotal", m.ptotal).apply();
+  }
+  /** Serverzeit. Innerhalb eines Gerätestarts unabhaengig von der Uhr, die das Kind verstellen koennte. */
+  private long serverNow() {
+    long at = p.getLong("at", 0), up = SystemClock.elapsedRealtime(), was = p.getLong("up", Long.MAX_VALUE), wall = System.currentTimeMillis();
+    if (at == 0) return wall;
+    return up >= was && p.getInt("boot", -1) == boot() ? at + up - was : Math.max(at, wall + p.getLong("offset", 0));
+  }
+  private int boot() { return Settings.Global.getInt(getContentResolver(), "boot_count", 0); }
+  private String today() {
+    java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+    f.setTimeZone(TimeZone.getTimeZone("Europe/Zurich")); return f.format(new Date(serverNow()));
+  }
+
   private void step() {
     String token = p.getString("token", null);
     if (token == null) { hide(); stopSelf(); return; }
-    boolean on = ((PowerManager) getSystemService(POWER_SERVICE)).isInteractive(), ready = ready(this);
-    if (!on) { nextPing = 0; return; }
-    long up = SystemClock.elapsedRealtime();
-    if (up >= nextPing && !pinging) { nextPing = up + 8000; ping(token, ready); }
-    if (!ready) { hide(); return; }
-    foreground();
-    long now = System.currentTimeMillis() + p.getLong("offset", 0), ends = p.getLong("ends", 0);
-    boolean lock = p.getBoolean("lock", false);
-    if (lock && Rules.warn(ends, now, warnedFor)) { warnedFor = ends; Toast.makeText(this, "Noch 5 Minuten Bildschirmzeit", Toast.LENGTH_LONG).show(); }
+    long up = SystemClock.elapsedRealtime(), dt = Math.min(up - lastTick, 3000); boolean first = lastTick == 0; lastTick = up;
+    boolean on = ((PowerManager) getSystemService(POWER_SERVICE)).isInteractive() && !((KeyguardManager) getSystemService(KEYGUARD_SERVICE)).isKeyguardLocked();
+    boolean ready = ready(this), lock = p.getBoolean("lock", false);
+    if (!on) { hide(); if (saved != m.total) { saved = m.total; keep(); nextPing = 0; if (!pinging) ping(token, ready); } return; }
     if (free.isEmpty()) allow();
-    if (Rules.cover(lock, true, true, ends, now, fg, free)) show(); else hide();
+    if (ready) foreground();
+    m.roll(today());
+    AudioManager au = (AudioManager) getSystemService(AUDIO_SERVICE);
+    if (ready && !first && cover == null && Rules.counts(lock, true, fg, free, au.isMusicActive())) { carry += dt; m.add(m.day, carry / 1000); carry %= 1000; }
+    if (m.total - saved >= 4 || m.total < saved) { saved = m.total; keep(); }
+    if (up >= nextPing && !pinging) { nextPing = up + 8000; ping(token, ready); }
+    long rest = m.remaining();
+    if (rest > 300) warned = false;
+    if (lock && ready && !warned && rest > 0 && rest <= 300) { warned = true; Toast.makeText(this, "Noch " + Math.max(1, (rest + 59) / 60) + " Min. Bildschirmzeit", Toast.LENGTH_LONG).show(); }
+    int c = ready ? Rules.cover(lock, true, rest, fg, free, blocked) : Rules.NONE;
+    if (c == Rules.NONE) hide(); else show(c == Rules.OVER ? "Deine Bildschirmzeit ist um" : "Die Einstellungen sind gesperrt");
   }
 
   /** Immer bedienbar: Zeitkonto selbst, Telefon und Notruf, Family Link. */
@@ -86,6 +113,10 @@ public class Guard extends Service {
     if (t != null && t.getDefaultDialerPackage() != null) free.add(t.getDefaultDialerPackage());
     Collections.addAll(free, "com.android.phone", "com.android.server.telecom", "com.android.emergency",
       "com.google.android.apps.kids.familylink", "com.google.android.apps.kids.familylinkhelper");
+    // In den Einstellungen liesse sich die Messung abschalten, im Installer die App entfernen
+    ResolveInfo s = getPackageManager().resolveActivity(new Intent(Settings.ACTION_SETTINGS), 0);
+    if (s != null) blocked.add(s.activityInfo.packageName);
+    Collections.addAll(blocked, "com.android.settings", "com.android.packageinstaller", "com.google.android.packageinstaller", "com.miui.packageinstaller");
   }
 
   private void foreground() {
@@ -99,30 +130,35 @@ public class Guard extends Service {
 
   private void ping(final String token, final boolean ready) {
     pinging = true;
+    final boolean old = !m.pday.isEmpty(); final String day = old ? m.pday : m.day; final long asked = old ? m.ptotal : m.total;
     new Thread(new Runnable() { @Override public void run() {
       HttpURLConnection c = null;
       try {
         c = (HttpURLConnection) new URL(API).openConnection();
         c.setConnectTimeout(6000); c.setReadTimeout(6000); c.setRequestMethod("POST"); c.setDoOutput(true);
         c.setRequestProperty("apikey", KEY); c.setRequestProperty("Content-Type", "application/json");
-        OutputStream o = c.getOutputStream(); o.write(new JSONObject().put("p_token", token).put("p_ok", ready).toString().getBytes("UTF-8")); o.close();
+        OutputStream o = c.getOutputStream(); o.write(new JSONObject().put("p_token", token).put("p_ok", ready).put("p_day", day.isEmpty() ? JSONObject.NULL : day).put("p_total", asked).toString().getBytes("UTF-8")); o.close();
         boolean ok = c.getResponseCode() == 200;
         InputStream in = ok ? c.getInputStream() : c.getErrorStream();
         String s = ""; if (in != null) { Scanner q = new Scanner(in, "UTF-8").useDelimiter("\\A"); if (q.hasNext()) s = q.next(); }
-        if (!token.equals(p.getString("token", null))) return;
-        if (ok) { JSONObject j = new JSONObject(s); save(p, j.getBoolean("lock"), j.getLong("ends"), j.getLong("now"), j.getLong("left")); }
-        else if (s.contains("KEIN_ZUGANG")) p.edit().clear().apply(); // Geraet entfernt: Sperre endet
+        if (ok) {
+          final JSONObject j = new JSONObject(s);
+          h.post(new Runnable() { @Override public void run() { answer(token, old, asked, j); } });
+        } else if (s.contains("KEIN_ZUGANG") && token.equals(p.getString("token", null))) p.edit().clear().apply(); // Geraet entfernt: Sperre endet
       } catch (Exception e) { android.util.Log.i("Zeitkonto", "Keine Verbindung"); }
       finally { if (c != null) c.disconnect(); pinging = false; }
     } }).start();
   }
-  static void save(SharedPreferences p, boolean lock, long ends, long now, long left) {
-    p.edit().putBoolean("lock", lock).putLong("ends", ends).putLong("offset", now - System.currentTimeMillis()).putLong("left", left).apply();
+  private void answer(String token, boolean old, long asked, JSONObject j) {
+    if (dead || !token.equals(p.getString("token", null))) return;
+    long now = j.optLong("now");
+    p.edit().putBoolean("lock", j.optBoolean("lock")).putLong("at", now).putLong("up", SystemClock.elapsedRealtime()).putInt("boot", boot()).putLong("offset", now - System.currentTimeMillis()).apply();
+    if (old) { m.pday = ""; m.ptotal = 0; m.free = j.optLong("free"); nextPing = 0; }
+    else { m.roll(j.optString("day")); m.answer(j.optString("day"), asked, j.optLong("total"), j.optLong("left"), j.optLong("free")); }
+    keep();
   }
 
-  private void show() {
-    boolean left = p.getLong("left", 0) >= 1 && p.getLong("ends", 0) == 0;
-    String s = left ? "Starte zuerst deine Bildschirmzeit" : "Deine Bildschirmzeit ist um";
+  private void show(String s) {
     if (cover != null) { text.setText(s); return; }
     int d = (int) (getResources().getDisplayMetrics().density + .5f);
     LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setGravity(Gravity.CENTER); l.setPadding(28 * d, 28 * d, 28 * d, 28 * d); l.setBackgroundColor(0xff10231a);
