@@ -29,5 +29,7 @@ final class Rules {
     if (remaining <= 0) return OVER;
     return fg != null && blocked.contains(fg) ? SETTINGS : NONE;
   }
+  static String text(long secs) { long m = Math.max(0, secs) / 60; return m / 60 + ":" + (m % 60 < 10 ? "0" : "") + m % 60; }
+  static String points(long n) { return n + (n == 1 ? " Punkt" : " Punkte"); }
   private Rules() {}
 }

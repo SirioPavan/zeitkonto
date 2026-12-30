@@ -24,9 +24,13 @@ public class Main extends Activity {
     s.setAllowContentAccess(false);
     s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
     w.addJavascriptInterface(new Bridge(), "ZKNative");
+    ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
+      @Override public WebResourceResponse shouldInterceptRequest(WebResourceRequest r) { return Files.get(getApplicationContext(), r.getUrl(), r.getMethod()); }
+    });
     w.setWebChromeClient(new WebChromeClient());
     w.setWebViewClient(new WebViewClient() {
       @Override public boolean shouldOverrideUrlLoading(WebView v, String u) { return !own(Uri.parse(u)); }
+      @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) { return Files.get(getApplicationContext(), r.getUrl(), r.getMethod()); }
       @Override public void onPageFinished(WebView v, String u) { later(); }
       @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
         if (r.isForMainFrame()) v.loadDataWithBaseURL(URL, "<meta name=viewport content='width=device-width'><body style='background:#10231a;color:#fff;font:20px sans-serif;text-align:center;padding:30vh 24px'><p>Keine Verbindung.</p><p><a style='color:#ffd23f' href='" + URL + "'>Nochmals versuchen</a></p>", "text/html", "utf-8", null);
@@ -67,6 +71,16 @@ public class Main extends Activity {
     if (!bat && !skip) ask("Schritt 1 von 3: Akku", "Zeitkonto muss im Hintergrund laufen, damit es die Zeit misst. Bitte gleich «Zulassen» wählen.", "battery");
     else if (!Guard.usage(this)) ask("Schritt 2 von 3: Nutzungsdaten", "In der Liste «Zeitkonto» antippen und den Zugriff erlauben. Danach mit «Zurück» hierher.", "usage");
     else if (!Settings.canDrawOverlays(this)) ask("Schritt 3 von 3: Sperre", "Bei «Zeitkonto» erlauben, dass es über anderen Apps erscheint. Danach misst und sperrt das Tablet automatisch.", "overlay");
+    else if (!Guard.prefs(this).getBoolean("pinAsked", false)) widget();
+  }
+  private void widget() {
+    box = new AlertDialog.Builder(this).setTitle("Widget").setMessage("Möchtest du deine Restzeit und deine Punkte immer auf dem Startbildschirm sehen?")
+      .setPositiveButton("Hinzufügen", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int i) {
+        Guard.prefs(Main.this).edit().putBoolean("pinAsked", true).apply();
+        if (!Widget.pin(Main.this)) Toast.makeText(Main.this, "Startbildschirm lange drücken, «Widgets» wählen und Zeitkonto ablegen", Toast.LENGTH_LONG).show();
+      } })
+      .setNegativeButton("Nein danke", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int i) { Guard.prefs(Main.this).edit().putBoolean("pinAsked", true).apply(); } })
+      .setCancelable(false).show();
   }
   private void ask(String title, String text, final String what) {
     AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(title).setMessage("Für die Eltern. " + text).setCancelable(false)

@@ -21,7 +21,7 @@ public class Guard extends Service {
   private final Set<String> free = new HashSet<String>(), blocked = new HashSet<String>();
   private final Rules.Meter m = new Rules.Meter();
   private SharedPreferences p; private WindowManager wm; private View cover; private TextView text;
-  private String fg; private long seen, nextPing, lastTick, carry, saved; private volatile boolean pinging; private boolean dead, warned;
+  private String fg; private long seen, nextPing, lastTick, carry, saved; private volatile boolean pinging; private boolean dead, warned; private String shown = "";
 
   static SharedPreferences prefs(Context c) { return c.getSharedPreferences("guard", MODE_PRIVATE); }
   static boolean usage(Context c) {
@@ -56,7 +56,7 @@ public class Guard extends Service {
       NotificationManager.class.getMethod("createNotificationChannel", k).invoke(getSystemService(NOTIFICATION_SERVICE), ch);
       Notification.Builder.class.getMethod("setChannelId", String.class).invoke(b, "guard");
     } catch (Exception e) { android.util.Log.w("Zeitkonto", "Kanal", e); }
-    return b.setSmallIcon(R.drawable.st).setContentTitle("Zeitkonto").setContentText("Achtet auf die Bildschirmzeit").setOngoing(true)
+    return b.setSmallIcon(R.drawable.st).setContentTitle("Zeitkonto").setContentText(p.getLong("at", 0) == 0 ? "Wird verbunden" : "Noch " + Rules.text(p.getLong("rest", 0)) + " Std., " + Rules.points(p.getLong("points", 0))).setShowWhen(false).setOngoing(true)
       .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE)).build();
   }
 
@@ -102,8 +102,18 @@ public class Guard extends Service {
     long rest = m.remaining();
     if (rest > 300) warned = false;
     if (lock && ready && !warned && rest > 0 && rest <= 300) { warned = true; Toast.makeText(this, "Noch " + Math.max(1, (rest + 59) / 60) + " Min. Bildschirmzeit", Toast.LENGTH_LONG).show(); }
+    display(rest);
     int c = ready ? Rules.cover(lock, true, rest, fg, free, blocked) : Rules.NONE;
     if (c == Rules.NONE) hide(); else show(c == Rules.OVER ? "Deine Bildschirmzeit ist um" : "Die Einstellungen sind gesperrt");
+  }
+
+  /** Widget und Benachrichtigung nur anfassen, wenn sich eine Angabe geaendert hat. */
+  private void display(long rest) {
+    if (p.getLong("at", 0) == 0) return;
+    String s = Math.max(0, rest) / 60 + "|" + p.getLong("points", 0) + "|" + p.getLong("pot", 0);
+    if (s.equals(shown)) return;
+    shown = s; p.edit().putLong("rest", Math.max(0, rest)).apply();
+    Widget.draw(this); ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, note());
   }
 
   /** Immer bedienbar: Zeitkonto selbst, Telefon und Notruf, Family Link. */
@@ -137,7 +147,7 @@ public class Guard extends Service {
         c = (HttpURLConnection) new URL(API).openConnection();
         c.setConnectTimeout(6000); c.setReadTimeout(6000); c.setRequestMethod("POST"); c.setDoOutput(true);
         c.setRequestProperty("apikey", KEY); c.setRequestProperty("Content-Type", "application/json");
-        OutputStream o = c.getOutputStream(); o.write(new JSONObject().put("p_token", token).put("p_ok", ready).put("p_day", day.isEmpty() ? JSONObject.NULL : day).put("p_total", asked).toString().getBytes("UTF-8")); o.close();
+        OutputStream o = c.getOutputStream(); o.write(new JSONObject().put("p_token", token).put("p_ok", ready).put("p_day", day.isEmpty() ? JSONObject.NULL : day).put("p_total", asked).put("p_ver", 5).toString().getBytes("UTF-8")); o.close();
         boolean ok = c.getResponseCode() == 200;
         InputStream in = ok ? c.getInputStream() : c.getErrorStream();
         String s = ""; if (in != null) { Scanner q = new Scanner(in, "UTF-8").useDelimiter("\\A"); if (q.hasNext()) s = q.next(); }
@@ -152,7 +162,7 @@ public class Guard extends Service {
   private void answer(String token, boolean old, long asked, JSONObject j) {
     if (dead || !token.equals(p.getString("token", null))) return;
     long now = j.optLong("now");
-    p.edit().putBoolean("lock", j.optBoolean("lock")).putLong("at", now).putLong("up", SystemClock.elapsedRealtime()).putInt("boot", boot()).putLong("offset", now - System.currentTimeMillis()).apply();
+    p.edit().putBoolean("lock", j.optBoolean("lock")).putLong("points", j.optLong("bank") / 60).putLong("pot", j.optLong("pot")).putLong("at", now).putLong("up", SystemClock.elapsedRealtime()).putInt("boot", boot()).putLong("offset", now - System.currentTimeMillis()).apply();
     if (old) { m.pday = ""; m.ptotal = 0; m.free = j.optLong("free"); nextPing = 0; }
     else { m.roll(j.optString("day")); m.answer(j.optString("day"), asked, j.optLong("total"), j.optLong("left"), j.optLong("free")); }
     keep();

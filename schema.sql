@@ -391,3 +391,43 @@ create or replace function public.zk_start(p_token text) returns jsonb language 
 declare d zk.devices := zk.auth(p_token);
 begin return zk.state(d); end $$;
 grant execute on function public.zk_start(text) to anon;
+
+-- Widget-Angaben, Versionsnummer des Tablets, Punkte abziehen
+drop function public.zk_ping(text,boolean,date,int);
+create function public.zk_ping(p_token text,p_ok boolean,p_day date default null,p_total int default null,p_ver int default null) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token); t date := zk.heute(); have int; u int; f int; kid boolean := d.role='kind';
+begin
+  update zk.devices set guard_seen=now(), guard_ok=p_ok and p_total is not null where id=d.id and role='kind';
+  -- Einmalig: sobald das Tablet bereit ist, schaltet sich die Automatik ein
+  if kid and p_ok and coalesce(p_ver,0)>=5 then update zk.settings set lock_on=true, lock_armed=false where id=1 and lock_armed; end if;
+  -- Gemeldet wird die Tagessumme, darum zaehlt eine wiederholte Meldung nie doppelt
+  if kid and p_total between 0 and 86400 and p_day between t-1 and t then
+    select auto_total into have from zk.sessions where day=p_day and auto_total is not null;
+    if not found then
+      have := 0;
+      insert into zk.sessions(day,started_at,ended_at,manual_by,auto_total) values (p_day,zk.jetzt(),zk.jetzt(),'auto',0);
+    end if;
+    if p_total>have then
+      u := least(p_total-have,zk.usable(p_day)); f := least(u,zk.free_left(p_day));
+      update zk.sessions set auto_total=p_total, from_free=from_free+f, from_bank=from_bank+u-f, ended_at=zk.jetzt() where day=p_day and auto_total is not null;
+    end if;
+  end if;
+  return jsonb_build_object('lock',kid and p_total is not null and (select lock_on from zk.settings),
+    'now',(extract(epoch from zk.jetzt())*1000)::bigint,'ends',0,'day',t,
+    'total',coalesce((select auto_total from zk.sessions where day=t and auto_total is not null),0),
+    'left',zk.usable(t),'bank',zk.bank(t),'pot',zk.pot(t),'free',(select least(free_min,max_min)*60 from zk.settings));
+end $$;
+
+create function public.zk_deduct(p_token text,p_points int,p_note text default '') returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern'); t date := zk.heute(); a int; b int; n text := left(trim(coalesce(p_note,'')),60);
+begin
+  if p_points is null or p_points not between 1 and 2000 then raise exception 'MINUTEN'; end if;
+  -- zuerst die Punkte von heute, der Rest aus dem Ausflugstopf, nie unter null
+  a := least(p_points,zk.bank(t)/60); b := least(p_points-a,zk.pot(t));
+  if a+b=0 then raise exception 'NICHTS_DA'; end if;
+  if a>0 then insert into zk.bonus(day,minutes,note,by_label) values (t,-a,n,d.label); end if;
+  if b>0 then insert into zk.redeemed(day,name,emoji,points,by_label) values (t,case when n='' then 'Abzug' else 'Abzug: '||n end,'➖',b,d.label); end if;
+  return zk.state(d);
+end $$;
+revoke all on function public.zk_ping(text,boolean,date,int,int), public.zk_deduct(text,int,text) from public;
+grant execute on function public.zk_ping(text,boolean,date,int,int), public.zk_deduct(text,int,text) to anon;
