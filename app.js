@@ -102,4 +102,8 @@ addEventListener('beforeinstallprompt',e=>{e.preventDefault();inst=e;if(S&&token
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S&&token)render();poll()});addEventListener('online',poll);setInterval(poll,10000);setInterval(tick,500);
 if(token){try{S=JSON.parse(store.get('state'));if(S)offset=0}catch{}}
 render();poll();
+// Automatische Updates: neue Version erkennen und neu laden, aber nie mitten in einer Eingabe
+let ver=null,verAt=0;
+async function update(){if(document.hidden||Date.now()-verAt<60000)return;verAt=Date.now();try{const r=await fetch('sw.js',{cache:'no-store'});if(!r.ok)return;const v=(/zeitkonto-\d+/.exec(await r.text())||[])[0];if(!v)return;if(!ver)ver=v;else if(v!==ver){if(sheet.open||busy||/INPUT|SELECT/.test((document.activeElement||{}).tagName||'')||Object.keys(edit).length)verAt=0;else location.reload()}}catch{}}
+update();setInterval(update,30000);document.addEventListener('visibilitychange',update);
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});

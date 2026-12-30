@@ -385,3 +385,9 @@ begin
     'total',coalesce((select auto_total from zk.sessions where day=t and auto_total is not null),0),
     'left',zk.usable(t),'free',(select least(free_min,max_min)*60 from zk.settings));
 end $$;
+
+-- Alter Startknopf (Zwischenspeicher frueherer Versionen): ohne Wirkung, aber ohne Fehlermeldung
+create or replace function public.zk_start(p_token text) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token);
+begin return zk.state(d); end $$;
+grant execute on function public.zk_start(text) to anon;
