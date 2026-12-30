@@ -1,0 +1,96 @@
+'use strict';
+const API='https://bifrdnipszuoxaorqqnr.supabase.co/rest/v1/rpc/zk_',KEY='sb_publishable_MsbipBqPIbcJ5PjBvO87oA_LNAivxPS';
+const $=q=>document.querySelector(q),app=$('#app'),sheet=$('#sheet');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const store={get(k){try{return localStorage.getItem('zk_'+k)}catch{return null}},set(k,v){try{v==null?localStorage.removeItem('zk_'+k):localStorage.setItem('zk_'+k,v)}catch{}}};
+let token=store.get('token'),S=null,offset=0,offline=false,busy=false,alarmFor=null,openSet=false,edit={},seq=0;
+const MSG={KEIN_ZUGANG:'Dieses Gerät ist nicht mehr verbunden.',NUR_ELTERN:'Das dürfen nur die Eltern.',CODE_UNGUELTIG:'Dieser Code ist falsch, abgelaufen oder schon benutzt.',KEINE_ZEIT:'Für heute ist keine Zeit mehr übrig.',ZU_VIELE:'Es warten schon 12 Meldungen. Zuerst müssen die Eltern prüfen.',ZU_WENIG:'Dafür reichen die Punkte im Ausflugstopf noch nicht.',NAME:'Bitte einen Namen eingeben.',EIGENES_GERAET:'Das eigene Gerät kannst du nicht entfernen.'};
+async function call(f,a={}){
+  let r;try{r=await fetch(API+f,{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify(a)})}catch{throw{net:true}}
+  const j=await r.json().catch(()=>null);if(!r.ok)throw{code:j&&j.message,net:r.status>=500};return j}
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),3800)}
+function take(s){S=s;offset=Date.parse(s.now)-Date.now();offline=false;store.set('state',JSON.stringify(s));render()}
+function fail(e){
+  if(e&&e.code==='KEIN_ZUGANG'){token=null;S=null;store.set('token');store.set('state');render();toast(MSG.KEIN_ZUGANG);return}
+  if(e&&e.net){offline=true;render();toast('Keine Verbindung. Bitte WLAN prüfen.');return}
+  toast(MSG[e&&e.code]||'Das hat nicht geklappt. Bitte nochmals versuchen.')}
+async function act(f,a,ok){if(busy)return false;busy=true;seq++;try{take(await call(f,{p_token:token,...a}));if(ok)toast(ok);return true}catch(e){fail(e);return false}finally{busy=false}}
+async function poll(){if(!token||busy||document.hidden)return;const n=seq;try{const s=await call('state',{p_token:token});if(n===seq&&!busy)take(s)}catch(e){if(n!==seq)return;if(e.net){if(!offline){offline=true;render()}}else fail(e)}}
+const pts=n=>n+(n===1?' Punkt':' Punkte'),pct=(a,b)=>b?Math.min(100,a/b*100):100;
+const now=()=>Date.now()+offset,min=s=>Math.floor(s/60);
+const hm=d=>new Date(d).toLocaleTimeString('de-CH',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Zurich'});
+function live(){ // Restzeit in Sekunden, laufende Zeit bereits abgezogen
+  let free=S.free_left,bank=S.bank,total=S.usable;
+  if(S.session){const u=Math.max(0,(now()-Date.parse(S.session.started_at))/1000),f=Math.min(u,free);free-=f;bank=Math.max(0,bank-(u-f));total=Math.max(0,Math.min(S.usable-u,(Date.parse(S.session.ends_at)-now())/1000))}
+  return{free,bank,total,used:S.used+(S.session?Math.max(0,(now()-Date.parse(S.session.started_at))/1000):0)}}
+function clock(s,sec){s=sec?Math.ceil(s):Math.floor(s/60)*60;const h=Math.floor(s/3600),m=Math.floor(s/60)%60,p=n=>String(n).padStart(2,'0');return h+':'+p(m)+(sec?':'+p(s%60):'')}
+function beep(){try{const c=beep.c;if(!c)return;for(let i=0;i<4;i++){const o=c.createOscillator(),g=c.createGain();o.frequency.value=i%2?660:880;g.gain.value=.15;o.connect(g).connect(c.destination);o.start(c.currentTime+i*.4);o.stop(c.currentTime+i*.4+.25)}}catch{}}
+function tick(){if(!S||!token)return;const l=live(),d=$('#digits');if(d)d.textContent=clock(l.total,!!S.session);
+  const a=$('#fr'),b=$('#ba');if(a)a.textContent=min(l.free)+' Min.';if(b)b.textContent=pts(min(l.bank));const u=$('#us'),ub=$('#ub');if(u)u.textContent=Math.min(S.max_min,min(l.used));if(ub)ub.style.width=pct(l.used/60,S.max_min)+'%';
+  if(S.session&&l.total<=0&&alarmFor!==S.session.started_at){alarmFor=S.session.started_at;if(S.role==='kind'){beep();try{navigator.vibrate&&navigator.vibrate([300,150,300])}catch{}toast('Die Zeit ist um. Bildschirm aus!')}setTimeout(poll,1200)}}
+const board=kid=>{const r=S.session,l=live(),who=kid?'Du hast noch':esc(S.child||'Dein Kind')+' hat noch';
+  return `<section class="board ${r?'run':''}"><div class="cap">${who}</div><div class="digits" id="digits">${clock(l.total,!!r)}</div>
+  <div class="halves"><div><b id="fr">${min(l.free)} Min.</b>gratis übrig</div><div class="e"><b id="ba">${pts(min(l.bank))}</b>verdient, noch übrig</div></div>
+  <div class="lim"><div class="bar"><i id="ub" style="width:${pct(l.used/60,S.max_min)}%"></i></div>Heute genutzt: <span id="us">${Math.min(S.max_min,min(l.used))}</span> von höchstens ${S.max_min} Min.</div>
+  ${r?`<button class="go stop" data-a="stop">Stopp</button><p>Läuft seit ${hm(r.started_at)}, reicht bis ${hm(r.ends_at)}</p>`:kid?`<button class="go" data-a="start" ${l.total<1?'disabled':''}>Bildschirmzeit starten</button><p>${l.total<1?(l.used>=S.max_min*60?'Tagesgrenze erreicht. Neue Punkte gehen in deinen Ausflugstopf.':'Zeit aufgebraucht. Verdien dir neue Punkte!'):'Drück auf Stopp, sobald du aufhörst.'}</p>`:'<p>Bildschirmzeit läuft gerade nicht.</p>'}</section>`};
+const what=c=>esc(c.name)+(c.spent_min?`, ${c.spent_min} Min.`:'');
+const dayName=(d,long)=>new Date(d+'T12:00:00Z').toLocaleDateString('de-CH',{weekday:long?'long':'short',timeZone:'UTC'}).replace('.','');
+const when=c=>(c.day===S.today?'Heute':dayName(c.day,true))+', '+hm(c.created_at);
+const rate=a=>a.mode==='zeit'?`30 Min. = ${pts(a.value)}`:`gibt ${pts(a.value)}`;
+const potCard=k=>`<section class="card pot"><div class="pt"><h2>Ausflugstopf</h2><b>${pts(S.pot)}</b></div>${S.goals.length?`<ul>${S.goals.map(g=>{const ok=S.pot>=g.points;return `<li><span>${esc(g.emoji)}</span><div class="t">${esc(g.name)}<small>${ok?'Geschafft! Die Punkte reichen.':`${S.pot} von ${g.points} Punkten`}</small><div class="bar"><i style="width:${pct(S.pot,g.points)}%"></i></div></div>${k?'':`<button data-a="redeem" data-id="${g.id}" ${ok?'':'disabled'}>Einlösen</button>`}</li>`}).join('')}</ul>`:'<p>Noch kein Ziel festgelegt.</p>'}<p class="soft">${k?'Punkte, die du heute nicht brauchst, landen um Mitternacht hier.':'Nicht genutzte Punkte landen um Mitternacht hier.'}</p>${S.redeemed.length?`<div class="soft">Eingelöst: ${S.redeemed.slice(0,3).map(v=>`${esc(v.name)} (${v.points})${k?'':` <button class="mini" data-a="undo" data-id="${v.id}">Zurücknehmen</button>`}`).join(', ')}</div>`:''}</section>`;
+const weekCard=k=>`<section class="card"><h2>${k?'Mein Zeitkonto':'Zeitkonto'}, letzte 7 Tage</h2><table><thead><tr><th>Tag<th>Verdient<th>Bildschirm<th>In den Topf</thead><tbody>${[...S.week].reverse().map(w=>`<tr><td>${w.day===S.today?'Heute':dayName(w.day)}<td>${w.earned}<td>${min(w.day===S.today?live().used:w.used)} Min.<td>${w.day===S.today?'offen':'+'+w.saved}`).join('')}</tbody></table></section>`;
+function kid(){
+  const items=[...S.claims.map(x=>({at:x.created_at,h:`<li><span>${esc(x.emoji)}</span><div class="t">${what(x)}<small>${when(x)}</small></div>${x.status==='offen'?`<span class="st offen">wird geprüft</span><button data-a="unclaim" data-id="${x.id}">Zurückziehen</button>`:x.status==='ja'?`<span class="st ja">+${pts(x.credited_min)}</span>`:'<span class="st nein">nicht gezählt</span>'}</li>`})),
+    ...S.bonus.map(b=>({at:b.created_at,h:`<li><span>🎁</span><div class="t">Geschenk von ${esc(b.by_label)}<small>${b.note?esc(b.note):when(b)}</small></div><span class="st ja">+${pts(b.minutes)}</span></li>`}))].sort((a,b)=>a.at<b.at?1:-1).slice(0,8);
+  return `<div class="col">${board(true)}${potCard(true)}</div><div class="col"><section class="card"><h2>Punkte verdienen</h2><div class="grid">${S.activities.map(a=>`<button class="act" data-a="claim" data-id="${a.id}"><i>${esc(a.emoji)}</i><b>${esc(a.name)}</b><span>${rate(a)}</span></button>`).join('')}</div></section>
+  <section class="card"><h2>Meine Meldungen</h2>${items.length?`<ul>${items.map(i=>i.h).join('')}</ul>`:'<p class="soft">Noch nichts gemeldet. Tippe oben an, was du gemacht hast.</p>'}</section>${weekCard(true)}</div>`}
+const stepper=(id,v,step,lo,hi,u='Min.')=>`<div class="step" data-step="${id}" data-v="${v}" data-s="${step}" data-lo="${lo}" data-hi="${hi}" data-u="${u}"><button type="button" data-d="-1" aria-label="weniger">−</button><b>${v} ${u}</b><button type="button" data-d="1" aria-label="mehr">+</button></div>`;
+function parent(){const o=S.claims.filter(c=>c.status==='offen').reverse(),done=S.claims.filter(c=>c.status!=='offen').slice(0,6);
+  return `<div class="col">${board(false)}<section class="card"><h2>Zum Prüfen</h2>${o.length?`<ul>${o.map(c=>{const v=edit[c.id]??c.earned_min;return `<li><span>${esc(c.emoji)}</span><div class="t"><b>${what(c)}</b><small>${when(c)}${c.day<S.today?', geht direkt in den Ausflugstopf':''}</small></div><div style="flex-basis:100%">${stepper('c:'+c.id,v,5,0,240,'Punkte')}</div><div class="row" style="flex-basis:100%"><button class="no" data-a="nein" data-id="${c.id}">Ablehnen</button><button class="pri" data-a="ja" data-id="${c.id}">Gutschreiben</button></div></li>`}).join('')}</ul>`:'<p class="soft">Nichts offen. Neue Meldungen erscheinen hier.</p>'}</section>
+  <section class="card"><h2>Zeit anpassen</h2><div class="row"><button data-a="gift">Punkte schenken</button><button data-a="used">Vergessenes nachtragen</button></div></section>${potCard(false)}</div>
+  <div class="col">${weekCard(false)}
+  <section class="card"><h2>Zuletzt entschieden</h2>${done.length?`<ul>${done.map(c=>`<li><span>${esc(c.emoji)}</span><div class="t">${what(c)}<small>${when(c)}, ${esc(c.decided_by)}</small></div><span class="st ${c.status}">${c.status==='ja'?'+'+pts(c.credited_min):'abgelehnt'}</span><button data-a="offen" data-id="${c.id}">Zurücknehmen</button></li>`).join('')}</ul>`:'<p class="soft">Noch keine Entscheide.</p>'}</section>
+  <section class="card" style="display:block"><details id="set" ${openSet?'open':''}><summary>Regeln und Geräte</summary><div class="in">
+   <div>Gratis pro Tag${stepper('free',edit.free??S.free_min,5,0,600)}</div><div>Höchstens Bildschirmzeit pro Tag${stepper('max',edit.max??S.max_min,5,0,600)}</div><button class="pri" data-a="save">Regeln speichern</button>
+   <div><b>Tätigkeiten</b><ul style="margin-top:10px">${S.activities.map(a=>`<li><span>${esc(a.emoji)}</span><div class="t">${esc(a.name)}<small>${rate(a)}</small></div><button data-a="editact" data-id="${a.id}">Ändern</button></li>`).join('')}</ul></div><button data-a="editact">Tätigkeit hinzufügen</button>
+   <div><b>Ziele für den Ausflugstopf</b><ul style="margin-top:10px">${S.goals.map(g=>`<li><span>${esc(g.emoji)}</span><div class="t">${esc(g.name)}<small>${pts(g.points)}</small></div><button data-a="editgoal" data-id="${g.id}">Ändern</button></li>`).join('')}</ul></div><button data-a="editgoal">Ziel hinzufügen</button>
+   <div><b>Geräte</b><ul style="margin-top:10px">${S.devices.map(d=>`<li><div class="t">${esc(d.label)}<small>${d.role==='kind'?'Kind':'Eltern'}${d.id===S.me?', dieses Gerät':''}</small></div>${d.id===S.me?'':`<button class="no" data-a="rmdev" data-id="${d.id}">Entfernen</button>`}</li>`).join('')}</ul></div><button data-a="invite">Gerät hinzufügen</button></div></details></section></div>`}
+const hashCode=()=>(location.hash.match(/k=([0-9A-Za-z-]{12,14})/)||[])[1]||'';
+function render(){
+  if(!token){app.className='';if($('#pair'))return;app.innerHTML=`<section class="card" style="max-width:440px;margin:8vh auto 0;width:100%"><h2>Gerät verbinden</h2><p>Gib den Code ein, den du bekommen hast. Jeder Code gilt nur einmal.</p><form id="pair" style="display:grid;gap:14px"><label>Code<input id="code" autocomplete="off" autocapitalize="characters" value="${esc(hashCode())}"></label><button class="pri">Verbinden</button></form></section>`;return}
+  if(!S){app.className='';app.innerHTML='<section class="board"><div class="cap">Zeitkonto wird geladen …</div></section>';return}
+  const f=document.activeElement,fk=f&&f.dataset&&f.dataset.a?[f.dataset.a,f.dataset.id]:null;
+  app.className='two';app.innerHTML=(offline?'<div class="off">Keine Verbindung. Du siehst den letzten Stand.</div>':'')+(S.role==='kind'?kid():parent());
+  if(fk){const e=[...app.querySelectorAll(`[data-a="${fk[0]}"]`)].find(x=>x.dataset.id===fk[1]);e&&e.focus({preventScroll:true})}
+  const d=$('#set');if(d)d.ontoggle=()=>openSet=d.open;tick()}
+function dlg(html,submit){sheet.innerHTML=`<form>${html}</form>`;sheet.querySelector('form').onsubmit=async e=>{e.preventDefault();if(!submit||await submit())sheet.close()};if(!sheet.open)sheet.showModal()}
+const cancel=(t='Abbrechen')=>`<button type="button" data-a="close">${t}</button>`,val=id=>+document.querySelector(`[data-step="${id}"]`).dataset.v;
+const A={
+ close(){sheet.close()},start(){try{beep.c=beep.c||new (window.AudioContext||window.webkitAudioContext)();beep.c.resume()}catch{}act('start')},stop(){act('stop',{},'Gestoppt.')},
+ unclaim(id){act('unclaim',{p_id:id},'Zurückgezogen.')},
+ claim(id){const a=S.activities.find(x=>x.id===id),z=a.mode==='zeit',g=m=>`Das gibt ${pts(z?Math.floor(m*a.value/30):a.value)}`;
+  dlg(`<h2>${esc(a.emoji)} ${esc(a.name)}</h2>${z?`<div>Wie lange hast du das gemacht?</div>${stepper('m',30,5,5,240)}`:'<p>Hast du das fertig gemacht?</p>'}<div class="gain">${g(30)}</div><p class="soft">Mama oder Papa prüfen das noch. 1 Punkt ist 1 Minute Bildschirmzeit für heute.</p><div class="row">${cancel()}<button class="pri">Melden</button></div>`,()=>act('claim',{p_activity:id,p_minutes:z?val('m'):null},'Gemeldet! Jetzt wird geprüft.'));
+  sheet.onstep=m=>sheet.querySelector('.gain').textContent=g(m)},
+ ja(id){act('decide',{p_id:id,p_status:'ja',p_minutes:val('c:'+id)},'Gutgeschrieben.')},nein(id){act('decide',{p_id:id,p_status:'nein'},'Abgelehnt.')},offen(id){act('decide',{p_id:id,p_status:'offen'},'Wieder offen zum Prüfen.')},
+ gift(){dlg(`<h2>Punkte schenken</h2>${stepper('g',15,5,5,240,'Punkte')}<label>Wofür? (freiwillig)<input id="note" maxlength="80"></label><p class="soft">Die Tagesgrenze von ${S.max_min} Min. gilt trotzdem. Was übrig bleibt, geht in den Ausflugstopf.</p><div class="row">${cancel()}<button class="pri">Schenken</button></div>`,()=>act('adjust',{p_minutes:val('g'),p_note:$('#note').value},'Geschenkt.'))},
+ used(){dlg(`<h2>Vergessenes nachtragen</h2><p>Bildschirmzeit, die nicht gestartet wurde. Sie wird vom heutigen Guthaben abgezogen, laufende Zeit wird dabei gestoppt.</p>${stepper('u',15,5,5,240)}<div class="row">${cancel()}<button class="pri">Abziehen</button></div>`,()=>act('adjust',{p_minutes:-val('u')},'Nachgetragen.'))},
+ async save(){if(await act('settings',{p_free:val('free'),p_max:val('max')},'Regeln gespeichert.')){delete edit.free;delete edit.max}},
+ editact(id){const a=S.activities.find(x=>x.id===id)||{name:'',emoji:'⭐',mode:'zeit',value:15};const send=on=>act('activity',{p_id:id||null,p_name:$('#n').value,p_emoji:$('#e').value,p_mode:$('#mo').value,p_value:val('v'),p_active:on},on?'Gespeichert.':'Entfernt.');
+  dlg(`<h2>${id?'Tätigkeit ändern':'Neue Tätigkeit'}</h2><label>Name<input id="n" maxlength="30" required value="${esc(a.name)}"></label><label>Emoji<input id="e" maxlength="8" value="${esc(a.emoji)}"></label><label>Belohnung<select id="mo"><option value="zeit" ${a.mode==='zeit'?'selected':''}>pro 30 Min. Einsatz</option><option value="fix" ${a.mode==='fix'?'selected':''}>fix pro Aufgabe</option></select></label>${stepper('v',a.value,5,5,120,'Punkte')}<div class="row">${id?'<button type="button" class="no" id="del">Entfernen</button>':cancel()}<button class="pri">Speichern</button></div>${id?cancel():''}`,()=>send(true));
+  if(id)$('#del').onclick=async()=>{if(await send(false))sheet.close()}},
+ redeem(id){const g=S.goals.find(x=>x.id===id);dlg(`<h2>${esc(g.name)} einlösen?</h2><p>${pts(g.points)} werden aus dem Ausflugstopf abgezogen. Danach bleiben ${pts(S.pot-g.points)}.</p><div class="row">${cancel()}<button class="pri">Einlösen</button></div>`,()=>act('redeem',{p_goal:id},'Eingelöst. Viel Spass!'))},
+ undo(id){act('redeem_undo',{p_id:id},'Punkte sind zurück im Topf.')},
+ editgoal(id){const g=S.goals.find(x=>x.id===id)||{name:'',emoji:'🎒',points:600};const send=on=>act('goal',{p_id:id||null,p_name:$('#n').value,p_emoji:$('#e').value,p_points:val('gp'),p_active:on},on?'Gespeichert.':'Entfernt.');
+  dlg(`<h2>${id?'Ziel ändern':'Neues Ziel'}</h2><label>Name<input id="n" maxlength="40" required value="${esc(g.name)}"></label><label>Emoji<input id="e" maxlength="8" value="${esc(g.emoji)}"></label>${stepper('gp',g.points,50,50,20000,'Punkte')}<div class="row">${id?'<button type="button" class="no" id="del">Entfernen</button>':cancel()}<button class="pri">Speichern</button></div>${id?cancel():''}`,()=>send(true));
+  if(id)$('#del').onclick=async()=>{if(await send(false))sheet.close()}},
+ rmdev(id){const d=S.devices.find(x=>x.id===id);dlg(`<h2>${esc(d.label)} entfernen?</h2><p>Das Gerät verliert sofort den Zugriff. Du kannst es später mit einem neuen Code wieder verbinden.</p><div class="row">${cancel()}<button class="pri">Entfernen</button></div>`,()=>act('device_remove',{p_id:id},'Gerät entfernt.'))},
+ invite(){dlg(`<h2>Gerät hinzufügen</h2><label>Name<input id="n" maxlength="20" required placeholder="z. B. Mama Handy"></label><label>Für wen?<select id="r"><option value="eltern">Eltern</option><option value="kind">Kind</option></select></label><div class="row">${cancel()}<button class="pri">Code erstellen</button></div>`,async()=>{try{const n=$('#n').value,{code}=await call('invite',{p_token:token,p_role:$('#r').value,p_label:n}),nice=code.match(/.{4}/g).join('-'),link=location.origin+location.pathname+'#k='+nice;
+   dlg(`<h2>Code für ${esc(n)}</h2><div class="code">${nice}</div><p>Auf dem neuen Gerät den Link öffnen. Er gilt einmal und 7 Tage lang.</p><div class="row">${cancel('Schliessen')}<button type="button" class="pri" id="sh">Link teilen</button></div>`);
+   $('#sh').onclick=async()=>{try{if(navigator.share)await navigator.share({title:'Zeitkonto',url:link});else{await navigator.clipboard.writeText(link);toast('Link kopiert.')}}catch{}}}catch(e){fail(e)}return false})}};
+document.addEventListener('click',e=>{const st=e.target.closest('[data-d]');if(st){const w=st.closest('[data-step]'),x=w.dataset,v=Math.max(+x.lo,Math.min(+x.hi,+x.v+x.s*st.dataset.d));x.v=v;w.querySelector('b').textContent=v+' '+x.u;const k=x.step;if(k.startsWith('c:'))edit[k.slice(2)]=v;else if(k==='free'||k==='max')edit[k]=v;else if(k==='m'&&sheet.onstep)sheet.onstep(v);return}
+ const b=e.target.closest('[data-a]');if(b&&!b.disabled)A[b.dataset.a](b.dataset.id)});
+document.addEventListener('submit',async e=>{if(e.target.id!=='pair')return;e.preventDefault();if(busy)return;busy=true;try{const r=await call('pair',{p_code:$('#code').value});token=r.token;store.set('token',token);history.replaceState(null,'',location.pathname);render()}catch(x){fail(x)}finally{busy=false}poll()});
+document.addEventListener('visibilitychange',poll);addEventListener('online',poll);setInterval(poll,10000);setInterval(tick,500);
+if(token){try{S=JSON.parse(store.get('state'));if(S)offset=0}catch{}}
+render();poll();
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});

@@ -1,0 +1,295 @@
+-- Zeitkonto: alle Tabellen liegen im nicht oeffentlichen Schema "zk".
+-- Zugriff nur ueber die Funktionen unten, jede prueft Geraeteschluessel und Rolle.
+create schema zk;
+revoke all on schema zk from public, anon, authenticated;
+
+create table zk.settings(
+  id int primary key default 1 check (id=1),
+  free_min int not null default 60 check (free_min between 0 and 600),
+  max_min  int not null default 120 check (max_min between 0 and 600)); -- Tagesgrenze Bildschirmzeit
+insert into zk.settings default values;
+
+create table zk.devices(
+  id uuid primary key default gen_random_uuid(),
+  token_hash text not null unique,
+  role text not null check (role in ('kind','eltern')),
+  label text not null,
+  created_at timestamptz not null default now());
+
+create table zk.invites(
+  id uuid primary key default gen_random_uuid(),
+  code_hash text not null unique,
+  role text not null check (role in ('kind','eltern')),
+  label text not null,
+  expires_at timestamptz not null);
+
+create table zk.activities(
+  id uuid primary key default gen_random_uuid(),
+  name text not null, emoji text not null default '⭐',
+  mode text not null check (mode in ('zeit','fix')),
+  value int not null check (value between 1 and 120),  -- zeit: Minuten pro 30 Min. Einsatz, fix: Minuten pro Aufgabe
+  active boolean not null default true, sort int not null default 100);
+insert into zk.activities(name,emoji,mode,value,sort) values
+ ('Lesen','📖','zeit',30,1),('Gartenarbeit','🌱','zeit',25,2),
+ ('Hausarbeit','🧹','zeit',20,3),('Sport','⚽','zeit',15,4);
+
+create table zk.claims(
+  id uuid primary key default gen_random_uuid(),
+  day date not null, name text not null, emoji text not null,
+  spent_min int, earned_min int not null, credited_min int not null default 0,
+  status text not null default 'offen' check (status in ('offen','ja','nein')),
+  decided_by text, created_at timestamptz not null default now(), decided_at timestamptz);
+create index on zk.claims(day);
+
+create table zk.sessions(
+  id uuid primary key default gen_random_uuid(),
+  day date not null, started_at timestamptz not null, ended_at timestamptz,
+  from_free int not null default 0, from_bank int not null default 0, -- Sekunden
+  manual_by text);
+create index on zk.sessions(day);
+create unique index one_open on zk.sessions((true)) where ended_at is null;
+
+create table zk.bonus(
+  id uuid primary key default gen_random_uuid(),
+  day date not null, minutes int not null, note text not null default '', by_label text not null,
+  created_at timestamptz not null default now());
+
+create table zk.goals(
+  id uuid primary key default gen_random_uuid(),
+  name text not null, emoji text not null default '🎒',
+  points int not null check (points between 10 and 20000), active boolean not null default true);
+insert into zk.goals(name,emoji,points) values ('Ausflug','🎒',600),('Besonderes Erlebnis','🎢',1200);
+
+create table zk.redeemed(
+  id uuid primary key default gen_random_uuid(),
+  day date not null, name text not null, emoji text not null, points int not null, by_label text not null,
+  created_at timestamptz not null default now());
+
+alter table zk.goals enable row level security;
+alter table zk.redeemed enable row level security;
+alter table zk.settings enable row level security;
+alter table zk.devices enable row level security;
+alter table zk.invites enable row level security;
+alter table zk.activities enable row level security;
+alter table zk.claims enable row level security;
+alter table zk.sessions enable row level security;
+alter table zk.bonus enable row level security;
+
+create function zk.jetzt() returns timestamptz language sql stable set search_path='' as $$ select now() $$;
+create function zk.heute() returns date language sql stable set search_path='' as $$ select (zk.jetzt() at time zone 'Europe/Zurich')::date $$;
+create function zk.h(t text) returns text language sql immutable set search_path='' as $$ select encode(sha256(convert_to(t,'UTF8')),'hex') $$;
+
+create function zk.free_left(d date) returns int language sql stable set search_path='' as $$
+  select greatest(0,(select free_min*60 from zk.settings)
+    - coalesce((select sum(from_free) from zk.sessions where day=d),0))::int $$;
+create function zk.used(d date) returns int language sql stable set search_path='' as $$
+  select coalesce((select sum(from_free+from_bank) from zk.sessions where day=d),0)::int $$;
+-- verdiente und geschenkte Punkte eines Tages, 1 Punkt = 1 Minute
+create function zk.earned(d date) returns int language sql stable set search_path='' as $$
+  select (coalesce((select sum(credited_min) from zk.claims where day=d and status='ja'),0)
+        + coalesce((select sum(minutes) from zk.bonus where day=d),0))::int $$;
+-- davon noch nicht verbraucht, in Sekunden
+create function zk.bank(d date) returns int language sql stable set search_path='' as $$
+  select greatest(0,zk.earned(d)*60 - coalesce((select sum(from_bank) from zk.sessions where day=d),0))::int $$;
+create function zk.usable(d date) returns int language sql stable set search_path='' as $$
+  select greatest(0,least(zk.free_left(d)+zk.bank(d),(select max_min*60 from zk.settings)-zk.used(d)))::int $$;
+-- Ausflugstopf: uebrige Punkte aller vergangenen Tage minus Eingeloestes
+create function zk.pot(t date) returns int language sql stable set search_path='' as $$
+  select greatest(0,coalesce((select sum(zk.bank(x.day)/60) from
+      (select day from zk.claims where status='ja' and day<t union select day from zk.bonus where day<t) x),0)
+    - coalesce((select sum(points) from zk.redeemed),0))::int $$;
+
+-- spaetestes Ende der laufenden Bildschirmzeit: Guthaben leer, Tagesgrenze oder Mitternacht
+create function zk.ende(s zk.sessions) returns timestamptz language sql stable set search_path='' as $$
+  select least(s.started_at + make_interval(secs => zk.usable(s.day)),
+               ((s.day+1)::timestamp at time zone 'Europe/Zurich')) $$;
+
+create function zk.settle(p_stop boolean) returns void language plpgsql set search_path='' as $$
+declare s zk.sessions; e timestamptz; dur int; f int;
+begin
+  select * into s from zk.sessions where ended_at is null for update;
+  if not found then return; end if;
+  e := zk.ende(s);
+  if not p_stop and zk.jetzt() < e then return; end if;
+  e := greatest(s.started_at, least(e, zk.jetzt()));
+  dur := floor(extract(epoch from e - s.started_at));
+  f := least(dur, zk.free_left(s.day));
+  update zk.sessions set ended_at=e, from_free=f, from_bank=dur-f where id=s.id;
+end $$;
+
+create function zk.auth(p_token text, p_role text default null) returns zk.devices language plpgsql set search_path='' as $$
+declare d zk.devices;
+begin
+  select * into d from zk.devices where token_hash = zk.h(coalesce(p_token,''));
+  if not found then raise exception 'KEIN_ZUGANG'; end if;
+  if p_role is not null and d.role<>p_role then raise exception 'NUR_ELTERN'; end if;
+  perform pg_advisory_xact_lock(4711);
+  perform zk.settle(false);
+  return d;
+end $$;
+
+create function zk.state(d zk.devices) returns jsonb language plpgsql set search_path='' as $$
+declare r jsonb; t date := zk.heute();
+begin
+  select jsonb_build_object(
+   'role',d.role,'label',d.label,'me',d.id,'now',zk.jetzt(),'today',t,
+   'free_min',s.free_min,'max_min',s.max_min,
+   'free_left',zk.free_left(t),'bank',zk.bank(t),'used',zk.used(t),'usable',zk.usable(t),'pot',zk.pot(t),
+   'earned_today',zk.earned(t),
+   'session',(select jsonb_build_object('started_at',x.started_at,'ends_at',zk.ende(x)) from zk.sessions x where ended_at is null),
+   'activities',coalesce((select jsonb_agg(jsonb_build_object('id',a.id,'name',a.name,'emoji',a.emoji,'mode',a.mode,'value',a.value) order by a.sort,a.name) from zk.activities a where a.active),'[]'),
+   'claims',coalesce((select jsonb_agg(to_jsonb(c) order by c.created_at desc) from
+       (select * from zk.claims where day>t-14 or status='offen' order by created_at desc limit 60) c),'[]'),
+   'bonus',coalesce((select jsonb_agg(to_jsonb(b) order by b.created_at desc) from
+       (select * from zk.bonus where day>t-14 order by created_at desc limit 30) b),'[]'),
+   'week',(select jsonb_agg(jsonb_build_object('day',g::date,
+        'used',coalesce((select sum(from_free+from_bank) from zk.sessions where day=g::date),0),
+        'earned',zk.earned(g::date),'saved',case when g::date<t then zk.bank(g::date)/60 else 0 end) order by g)
+      from generate_series((t-6)::timestamp,t::timestamp,interval '1 day') g),
+   'goals',coalesce((select jsonb_agg(jsonb_build_object('id',o.id,'name',o.name,'emoji',o.emoji,'points',o.points) order by o.points,o.name) from zk.goals o where o.active),'[]'),
+   'redeemed',coalesce((select jsonb_agg(to_jsonb(v) order by v.created_at desc) from (select * from zk.redeemed order by created_at desc limit 10) v),'[]'),
+   'child',(select label from zk.devices where role='kind' order by created_at limit 1)
+  ) into r from zk.settings s;
+  if d.role='eltern' then
+    r := r || jsonb_build_object('devices',(select jsonb_agg(jsonb_build_object('id',x.id,'label',x.label,'role',x.role) order by x.role desc,x.created_at) from zk.devices x));
+  end if;
+  return r;
+end $$;
+
+create function public.zk_pair(p_code text) returns jsonb language plpgsql security definer set search_path='' as $$
+declare i zk.invites; tok text; 
+begin
+  delete from zk.invites where code_hash = zk.h(upper(regexp_replace(coalesce(p_code,''),'[^0-9A-Za-z]','','g')))
+    and expires_at > now() returning * into i;
+  if not found then raise exception 'CODE_UNGUELTIG'; end if;
+  tok := replace(gen_random_uuid()::text||gen_random_uuid()::text,'-','');
+  insert into zk.devices(token_hash,role,label) values (zk.h(tok),i.role,i.label);
+  return jsonb_build_object('token',tok);
+end $$;
+
+create function public.zk_state(p_token text) returns jsonb language plpgsql security definer set search_path='' as $$
+begin return zk.state(zk.auth(p_token)); end $$;
+
+create function public.zk_claim(p_token text,p_activity uuid,p_minutes int) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token); a zk.activities; m int;
+begin
+  select * into a from zk.activities where id=p_activity and active;
+  if not found then raise exception 'UNBEKANNT'; end if;
+  if (select count(*) from zk.claims where status='offen')>=12 then raise exception 'ZU_VIELE'; end if;
+  if a.mode='zeit' then
+    if p_minutes is null or p_minutes not between 5 and 240 then raise exception 'MINUTEN'; end if;
+    m := floor(p_minutes*a.value/30.0);
+  else p_minutes := null; m := a.value; end if;
+  insert into zk.claims(day,name,emoji,spent_min,earned_min) values (zk.heute(),a.name,a.emoji,p_minutes,m);
+  return zk.state(d);
+end $$;
+
+create function public.zk_unclaim(p_token text,p_id uuid) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token);
+begin delete from zk.claims where id=p_id and status='offen'; return zk.state(d); end $$;
+
+create function public.zk_start(p_token text) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token);
+begin
+  if not exists(select 1 from zk.sessions where ended_at is null) then
+    if zk.usable(zk.heute())<=0 then raise exception 'KEINE_ZEIT'; end if;
+    insert into zk.sessions(day,started_at) values (zk.heute(),zk.jetzt());
+  end if;
+  return zk.state(d);
+end $$;
+
+create function public.zk_stop(p_token text) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token);
+begin perform zk.settle(true); return zk.state(d); end $$;
+
+create function public.zk_decide(p_token text,p_id uuid,p_status text,p_minutes int default null) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern'); c zk.claims; m int := 0;
+begin
+  if p_status not in ('ja','nein','offen') then raise exception 'UNBEKANNT'; end if;
+  select * into c from zk.claims where id=p_id;
+  if not found then raise exception 'UNBEKANNT'; end if;
+  -- schon vom anderen Elternteil entschieden: nichts ueberschreiben
+  if p_status<>'offen' and c.status<>'offen' then return zk.state(d); end if;
+  if p_status='ja' then
+    m := greatest(0,least(coalesce(p_minutes,c.earned_min),240));
+  end if;
+  update zk.claims set status=p_status, credited_min=m,
+    decided_by=case when p_status='offen' then null else d.label end,
+    decided_at=case when p_status='offen' then null else now() end where id=p_id;
+  return zk.state(d);
+end $$;
+
+-- p_minutes > 0: Geschenk, < 0: vergessene Bildschirmzeit nachtragen
+create function public.zk_adjust(p_token text,p_minutes int,p_note text default '') returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern'); f int; b int; n int;
+begin
+  if p_minutes is null or p_minutes=0 or abs(p_minutes)>240 then raise exception 'MINUTEN'; end if;
+  if p_minutes>0 then
+    insert into zk.bonus(day,minutes,note,by_label) values (zk.heute(),p_minutes,left(coalesce(p_note,''),80),d.label);
+  else
+    perform zk.settle(true);
+    n := -p_minutes*60; f := least(n,zk.free_left(zk.heute())); b := least(n-f,zk.bank(zk.heute()));
+    insert into zk.sessions(day,started_at,ended_at,from_free,from_bank,manual_by)
+      values (zk.heute(),zk.jetzt(),zk.jetzt(),f,b,d.label);
+  end if;
+  return zk.state(d);
+end $$;
+
+create function public.zk_settings(p_token text,p_free int,p_max int) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern');
+begin update zk.settings set free_min=p_free,max_min=p_max where id=1; return zk.state(d); end $$;
+
+create function public.zk_activity(p_token text,p_id uuid,p_name text,p_emoji text,p_mode text,p_value int,p_active boolean default true) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern'); n text := left(trim(coalesce(p_name,'')),30); e text := coalesce(nullif(left(trim(coalesce(p_emoji,'')),8),''),'⭐');
+begin
+  if n='' then raise exception 'NAME'; end if;
+  if p_id is null then insert into zk.activities(name,emoji,mode,value) values (n,e,p_mode,p_value);
+  else update zk.activities set name=n,emoji=e,mode=p_mode,value=p_value,active=p_active where id=p_id; end if;
+  return zk.state(d);
+end $$;
+
+create function public.zk_goal(p_token text,p_id uuid,p_name text,p_emoji text,p_points int,p_active boolean default true) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern'); n text := left(trim(coalesce(p_name,'')),40); e text := coalesce(nullif(left(trim(coalesce(p_emoji,'')),8),''),'🎒');
+begin
+  if n='' then raise exception 'NAME'; end if;
+  if p_id is null then insert into zk.goals(name,emoji,points) values (n,e,p_points);
+  else update zk.goals set name=n,emoji=e,points=p_points,active=p_active where id=p_id; end if;
+  return zk.state(d);
+end $$;
+
+create function public.zk_redeem(p_token text,p_goal uuid) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern'); o zk.goals;
+begin
+  select * into o from zk.goals where id=p_goal and active;
+  if not found then raise exception 'UNBEKANNT'; end if;
+  if zk.pot(zk.heute())<o.points then raise exception 'ZU_WENIG'; end if;
+  insert into zk.redeemed(day,name,emoji,points,by_label) values (zk.heute(),o.name,o.emoji,o.points,d.label);
+  return zk.state(d);
+end $$;
+
+create function public.zk_redeem_undo(p_token text,p_id uuid) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern');
+begin delete from zk.redeemed where id=p_id; return zk.state(d); end $$;
+
+create function public.zk_invite(p_token text,p_role text,p_label text) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern'); c text := upper(left(replace(gen_random_uuid()::text,'-',''),12)); l text := left(trim(coalesce(p_label,'')),20);
+begin
+  if l='' then raise exception 'NAME'; end if;
+  delete from zk.invites where expires_at<now();
+  insert into zk.invites(code_hash,role,label,expires_at) values (zk.h(c),p_role,l,now()+interval '7 days');
+  return jsonb_build_object('code',c);
+end $$;
+
+create function public.zk_device_remove(p_token text,p_id uuid) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern');
+begin
+  if p_id=d.id then raise exception 'EIGENES_GERAET'; end if;
+  delete from zk.devices where id=p_id; return zk.state(d);
+end $$;
+
+revoke all on all functions in schema zk from public;
+do $$ declare f regprocedure; begin
+  for f in select oid::regprocedure from pg_proc where pronamespace='public'::regnamespace and proname like 'zk\_%' loop
+    execute format('revoke all on function %s from public',f);
+    execute format('grant execute on function %s to anon',f);
+  end loop; end $$;
