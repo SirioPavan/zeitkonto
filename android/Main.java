@@ -1,5 +1,6 @@
 package ch.siriopavan.zeitkonto;
-import android.app.Activity;
+import android.app.*;
+import android.widget.Toast;
 import android.content.*;
 import android.os.*;
 import android.provider.Settings;
@@ -26,6 +27,7 @@ public class Main extends Activity {
     w.setWebChromeClient(new WebChromeClient());
     w.setWebViewClient(new WebViewClient() {
       @Override public boolean shouldOverrideUrlLoading(WebView v, String u) { return !own(Uri.parse(u)); }
+      @Override public void onPageFinished(WebView v, String u) { later(); }
       @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
         if (r.isForMainFrame()) v.loadDataWithBaseURL(URL, "<meta name=viewport content='width=device-width'><body style='background:#10231a;color:#fff;font:20px sans-serif;text-align:center;padding:30vh 24px'><p>Keine Verbindung.</p><p><a style='color:#ffd23f' href='" + URL + "'>Nochmals versuchen</a></p>", "text/html", "utf-8", null);
       }
@@ -34,10 +36,45 @@ public class Main extends Activity {
     w.loadUrl(URL);
   }
   @Override protected void onPause() { super.onPause(); w.onPause(); }
-  @Override protected void onResume() { super.onResume(); w.onResume(); }
-  @Override protected void onDestroy() { w.destroy(); super.onDestroy(); }
+  @Override protected void onResume() { super.onResume(); w.onResume(); later(); }
+  @Override protected void onDestroy() { h.removeCallbacksAndMessages(null); if (box != null) box.dismiss(); w.destroy(); super.onDestroy(); }
 
   @Override protected void onStart() { super.onStart(); Guard.start(this); }
+  private final Handler h = new Handler(Looper.getMainLooper());
+  private AlertDialog box;
+  private final Runnable check = new Runnable() { @Override public void run() { adopt(); h.postDelayed(this, 3000); } };
+  private void later() { h.removeCallbacks(check); h.postDelayed(check, 1200); }
+  @Override protected void onStop() { h.removeCallbacks(check); super.onStop(); }
+  /** Liest aus der eigenen Web-App, ob dieses Geraet als Kindergeraet verbunden ist, und fuehrt dann durch die Einrichtung. */
+  private void adopt() {
+    if (!own(Uri.parse(String.valueOf(w.getUrl())))) return;
+    w.evaluateJavascript("(function(){try{return [localStorage.getItem('zk_token')||'',(JSON.parse(localStorage.getItem('zk_state')||'{}')||{}).role||'']}catch(e){return ['','']}})()", new ValueCallback<String>() {
+      @Override public void onReceiveValue(String v) {
+        try {
+          org.json.JSONArray a = new org.json.JSONArray(v);
+          if (!"kind".equals(a.getString(1)) || a.getString(0).isEmpty()) return;
+          SharedPreferences p = Guard.prefs(Main.this);
+          if (!a.getString(0).equals(p.getString("token", null))) { p.edit().clear().putString("token", a.getString(0)).apply(); Guard.start(Main.this); }
+          setup();
+        } catch (Exception e) { android.util.Log.w("Zeitkonto", "Einrichtung", e); }
+      }
+    });
+  }
+  /** Eine fehlende Erlaubnis nach der anderen. Die Abdeckung kommt zuletzt, weil danach die Einstellungen gesperrt sind. */
+  private void setup() {
+    if (isFinishing() || (box != null && box.isShowing())) return;
+    boolean bat = ((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName()), skip = Guard.prefs(this).getBoolean("batAsked", false);
+    if (!bat && !skip) ask("Schritt 1 von 3: Akku", "Zeitkonto muss im Hintergrund laufen, damit es die Zeit misst. Bitte gleich «Zulassen» wählen.", "battery");
+    else if (!Guard.usage(this)) ask("Schritt 2 von 3: Nutzungsdaten", "In der Liste «Zeitkonto» antippen und den Zugriff erlauben. Danach mit «Zurück» hierher.", "usage");
+    else if (!Settings.canDrawOverlays(this)) ask("Schritt 3 von 3: Sperre", "Bei «Zeitkonto» erlauben, dass es über anderen Apps erscheint. Danach misst und sperrt das Tablet automatisch.", "overlay");
+  }
+  private void ask(String title, String text, final String what) {
+    AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(title).setMessage("Für die Eltern. " + text).setCancelable(false)
+      .setPositiveButton("Öffnen", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int i) { h.removeCallbacks(check); if ("battery".equals(what)) Guard.prefs(Main.this).edit().putBoolean("batAsked", true).apply(); new Bridge().ask(what); } });
+    if (!"battery".equals(what)) b.setNeutralButton("Schalter ist grau", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int i) {
+      Toast.makeText(Main.this, "Oben rechts ⋮ antippen, dann «Eingeschränkte Einstellungen zulassen»", Toast.LENGTH_LONG).show(); h.removeCallbacks(check); new Bridge().ask("info"); } });
+    box = b.show();
+  }
   private void open(String action, boolean pkg) {
     try { startActivity(pkg ? new Intent(action, Uri.parse("package:" + getPackageName())) : new Intent(action)); }
     catch (Exception e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }

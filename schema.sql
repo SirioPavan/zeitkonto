@@ -360,3 +360,28 @@ grant execute on function public.zk_ping(text,boolean,date,int) to anon;
 -- Starten von Hand gibt es nicht mehr
 do $$ begin perform zk.settle(true); end $$;
 revoke all on function public.zk_start(text) from public, anon, authenticated;
+-- Automatik stellt sich nach der Einrichtung selbst scharf
+alter table zk.settings add column lock_armed boolean not null default true;
+create or replace function public.zk_ping(p_token text,p_ok boolean,p_day date default null,p_total int default null) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token); t date := zk.heute(); have int; u int; f int; kid boolean := d.role='kind';
+begin
+  update zk.devices set guard_seen=now(), guard_ok=p_ok and p_total is not null where id=d.id and role='kind';
+  -- Einmalig: sobald das Tablet bereit ist, schaltet sich die Automatik ein
+  if kid and p_ok and p_total is not null then update zk.settings set lock_on=true, lock_armed=false where id=1 and lock_armed; end if;
+  -- Gemeldet wird die Tagessumme, darum zaehlt eine wiederholte Meldung nie doppelt
+  if kid and p_total between 0 and 86400 and p_day between t-1 and t then
+    select auto_total into have from zk.sessions where day=p_day and auto_total is not null;
+    if not found then
+      have := 0;
+      insert into zk.sessions(day,started_at,ended_at,manual_by,auto_total) values (p_day,zk.jetzt(),zk.jetzt(),'auto',0);
+    end if;
+    if p_total>have then
+      u := least(p_total-have,zk.usable(p_day)); f := least(u,zk.free_left(p_day));
+      update zk.sessions set auto_total=p_total, from_free=from_free+f, from_bank=from_bank+u-f, ended_at=zk.jetzt() where day=p_day and auto_total is not null;
+    end if;
+  end if;
+  return jsonb_build_object('lock',kid and p_total is not null and (select lock_on from zk.settings),
+    'now',(extract(epoch from zk.jetzt())*1000)::bigint,'ends',0,'day',t,
+    'total',coalesce((select auto_total from zk.sessions where day=t and auto_total is not null),0),
+    'left',zk.usable(t),'free',(select least(free_min,max_min)*60 from zk.settings));
+end $$;
