@@ -9,9 +9,12 @@ async function call(f,a={}){
   let r;try{r=await fetch(API+f,{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify(a)})}catch{throw{net:true}}
   const j=await r.json().catch(()=>null);if(!r.ok)throw{code:j&&j.message,net:r.status>=500};return j}
 function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),3800)}
-function take(s){S=s;offset=Date.parse(s.now)-Date.now();offline=false;store.set('state',JSON.stringify(s));render()}
+const N=window.ZKNative;
+function native(){if(!N)return;try{S&&token?N.state(token,S.role==='kind',!!S.lock_on,S.session?Date.parse(S.session.ends_at):0,Date.parse(S.now),S.usable):N.state('',false,false,0,0,0)}catch{}}
+function perms(){try{return N&&N.perms?JSON.parse(N.perms()):null}catch{return null}}
+function take(s){S=s;native();offset=Date.parse(s.now)-Date.now();offline=false;store.set('state',JSON.stringify(s));render()}
 function fail(e){
-  if(e&&e.code==='KEIN_ZUGANG'){token=null;S=null;store.set('token');store.set('state');render();toast(MSG.KEIN_ZUGANG);return}
+  if(e&&e.code==='KEIN_ZUGANG'){token=null;S=null;native();store.set('token');store.set('state');render();toast(MSG.KEIN_ZUGANG);return}
   if(e&&e.net){offline=true;render();toast('Keine Verbindung. Bitte WLAN prüfen.');return}
   toast(MSG[e&&e.code]||'Das hat nicht geklappt. Bitte nochmals versuchen.')}
 async function act(f,a,ok){if(busy)return false;busy=true;seq++;try{take(await call(f,{p_token:token,...a}));if(ok)toast(ok);return true}catch(e){fail(e);return false}finally{busy=false}}
@@ -42,12 +45,16 @@ const weekCard=k=>`<section class="card"><h2>${k?'Mein Zeitkonto':'Zeitkonto'}, 
 function kid(){
   const items=[...S.claims.map(x=>({at:x.created_at,h:`<li><span>${esc(x.emoji)}</span><div class="t">${what(x)}<small>${when(x)}</small></div>${x.status==='offen'?`<span class="st offen">wird geprüft</span><button data-a="unclaim" data-id="${x.id}">Zurückziehen</button>`:x.status==='ja'?`<span class="st ja">+${pts(x.credited_min)}</span>`:'<span class="st nein">nicht gezählt</span>'}</li>`})),
     ...S.bonus.map(b=>({at:b.created_at,h:`<li><span>🎁</span><div class="t">Geschenk von ${esc(b.by_label)}<small>${b.note?esc(b.note):when(b)}</small></div><span class="st ja">+${pts(b.minutes)}</span></li>`}))].sort((a,b)=>a.at<b.at?1:-1).slice(0,8);
-  return `<div class="col">${board(true)}${potCard(true)}</div><div class="col"><section class="card"><h2>Punkte verdienen</h2><div class="grid">${S.activities.map(a=>`<button class="act" data-a="claim" data-id="${a.id}"><i>${esc(a.emoji)}</i><b>${esc(a.name)}</b><span>${rate(a)}</span></button>`).join('')}</div></section>
+  return `<div class="col">${setupCard()}${board(true)}${potCard(true)}</div><div class="col"><section class="card"><h2>Punkte verdienen</h2><div class="grid">${S.activities.map(a=>`<button class="act" data-a="claim" data-id="${a.id}"><i>${esc(a.emoji)}</i><b>${esc(a.name)}</b><span>${rate(a)}</span></button>`).join('')}</div></section>
   <section class="card"><h2>Meine Meldungen</h2>${items.length?`<ul>${items.map(i=>i.h).join('')}</ul>`:'<p class="soft">Noch nichts gemeldet. Tippe oben an, was du gemacht hast.</p>'}</section>${weekCard(true)}</div>`}
 const stepper=(id,v,step,lo,hi,u='Min.')=>`<div class="step" data-step="${id}" data-v="${v}" data-s="${step}" data-lo="${lo}" data-hi="${hi}" data-u="${u}"><button type="button" data-d="-1" aria-label="weniger">−</button><b>${v} ${u}</b><button type="button" data-d="1" aria-label="mehr">+</button></div>`;
+const ago=t=>{const d=new Date(t),m=Math.round((now()-d)/6e4);return m<2?'gerade eben':m<60?`vor ${m} Min.`:d.toLocaleDateString('de-CH',{day:'numeric',month:'numeric',timeZone:'Europe/Zurich'})+', '+hm(t)};
+function setupCard(){const p=perms();if(!p||(p.usage&&p.overlay&&p.battery))return '';const row=(k,ok,t,d)=>`<li><div class="t">${t}<small>${d}</small></div>${ok?'<span class="st ja">erledigt</span>':`<button data-a="ask" data-id="${k}">Öffnen</button>`}</li>`;
+  return `<section class="card"><h2>Tablet-Sperre einrichten</h2><p>Das machen die Eltern, einmalig.</p><ul>${row('usage',p.usage,'1. Nutzungsdaten','Zeitkonto in der Liste antippen und erlauben')}${row('overlay',p.overlay,'2. Über anderen Apps','Einblenden erlauben')}${row('battery',p.battery,'3. Akku','Im Hintergrund laufen lassen')}</ul><p class="soft">Ist ein Schalter grau? App-Info öffnen, oben ⋮ antippen, «Eingeschränkte Einstellungen zulassen».</p><button data-a="ask" data-id="info">App-Info öffnen</button></section>`}
+function lockCard(){const g=S.guard,ok=g&&g.ok,on=S.lock_on;return `<section class="card"><h2>Tablet-Sperre</h2><p>${on?(ok?'<b class="st ja">Eingeschaltet.</b> Ohne laufende Zeit ist nur Zeitkonto bedienbar.':'<b class="st nein">Eingeschaltet, aber auf dem Tablet fehlt eine Erlaubnis.</b> Bitte dort Zeitkonto öffnen.'):ok?'Ausgeschaltet. Das Tablet ist bereit.':'Zuerst auf dem Tablet die neue App installieren und die Sperre einrichten.'}</p>${g?`<p class="soft">Tablet zuletzt gemeldet: ${ago(g.seen)}</p>`:''}${on||ok?`<button data-a="lock" class="${on?'no':'pri'}">${on?'Sperre ausschalten':'Sperre einschalten'}</button>`:''}</section>`}
 function parent(){const o=S.claims.filter(c=>c.status==='offen').reverse(),done=S.claims.filter(c=>c.status!=='offen').slice(0,6);
   return `<div class="col">${board(false)}<section class="card"><h2>Zum Prüfen</h2>${o.length?`<ul>${o.map(c=>{const v=edit[c.id]??c.earned_min;return `<li><span>${esc(c.emoji)}</span><div class="t"><b>${what(c)}</b><small>${when(c)}${c.day<S.today?', geht direkt in den Ausflugstopf':''}</small></div><div style="flex-basis:100%">${stepper('c:'+c.id,v,5,0,240,'Punkte')}</div><div class="row" style="flex-basis:100%"><button class="no" data-a="nein" data-id="${c.id}">Ablehnen</button><button class="pri" data-a="ja" data-id="${c.id}">Gutschreiben</button></div></li>`}).join('')}</ul>`:'<p class="soft">Nichts offen. Neue Meldungen erscheinen hier.</p>'}</section>
-  <section class="card"><h2>Zeit anpassen</h2><div class="row"><button data-a="gift">Punkte schenken</button><button data-a="used">Vergessenes nachtragen</button></div></section>${potCard(false)}</div>
+  <section class="card"><h2>Zeit anpassen</h2><div class="row"><button data-a="gift">Punkte schenken</button><button data-a="used">Vergessenes nachtragen</button></div></section>${lockCard()}${potCard(false)}</div>
   <div class="col">${weekCard(false)}
   <section class="card"><h2>Zuletzt entschieden</h2>${done.length?`<ul>${done.map(c=>`<li><span>${esc(c.emoji)}</span><div class="t">${what(c)}<small>${when(c)}, ${esc(c.decided_by)}</small></div><span class="st ${c.status}">${c.status==='ja'?'+'+pts(c.credited_min):'abgelehnt'}</span><button data-a="offen" data-id="${c.id}">Zurücknehmen</button></li>`).join('')}</ul>`:'<p class="soft">Noch keine Entscheide.</p>'}</section>
   <section class="card" style="display:block"><details id="set" ${openSet?'open':''}><summary>Regeln und Geräte</summary><div class="in">
@@ -72,6 +79,7 @@ const A={
   dlg(`<h2>${esc(a.emoji)} ${esc(a.name)}</h2>${z?`<div>Wie lange hast du das gemacht?</div>${stepper('m',30,5,5,240)}`:'<p>Hast du das fertig gemacht?</p>'}<div class="gain">${g(30)}</div><p class="soft">Mama oder Papa prüfen das noch. 1 Punkt ist 1 Minute Bildschirmzeit für heute.</p><div class="row">${cancel()}<button class="pri">Melden</button></div>`,()=>act('claim',{p_activity:id,p_minutes:z?val('m'):null},'Gemeldet! Jetzt wird geprüft.'));
   sheet.onstep=m=>sheet.querySelector('.gain').textContent=g(m)},
  ja(id){act('decide',{p_id:id,p_status:'ja',p_minutes:val('c:'+id)},'Gutgeschrieben.')},nein(id){act('decide',{p_id:id,p_status:'nein'},'Abgelehnt.')},offen(id){act('decide',{p_id:id,p_status:'offen'},'Wieder offen zum Prüfen.')},
+ ask(k){try{N.ask(k)}catch{toast('Das geht nur in der neuen App.')}},lock(){const on=!S.lock_on;act('lock',{p_on:on},on?'Sperre eingeschaltet.':'Sperre ausgeschaltet.')},
  gift(){dlg(`<h2>Punkte schenken</h2>${stepper('g',15,5,5,240,'Punkte')}<label>Wofür? (freiwillig)<input id="note" maxlength="80"></label><p class="soft">Die Tagesgrenze von ${S.max_min} Min. gilt trotzdem. Was übrig bleibt, geht in den Ausflugstopf.</p><div class="row">${cancel()}<button class="pri">Schenken</button></div>`,()=>act('adjust',{p_minutes:val('g'),p_note:$('#note').value},'Geschenkt.'))},
  used(){dlg(`<h2>Vergessenes nachtragen</h2><p>Bildschirmzeit, die nicht gestartet wurde. Sie wird vom heutigen Guthaben abgezogen, laufende Zeit wird dabei gestoppt.</p>${stepper('u',15,5,5,240)}<div class="row">${cancel()}<button class="pri">Abziehen</button></div>`,()=>act('adjust',{p_minutes:-val('u')},'Nachgetragen.'))},
  async save(){if(await act('settings',{p_free:val('free'),p_max:val('max')},'Regeln gespeichert.')){delete edit.free;delete edit.max}},
@@ -91,7 +99,7 @@ document.addEventListener('click',e=>{const st=e.target.closest('[data-d]');if(s
  const b=e.target.closest('[data-a]');if(b&&!b.disabled)A[b.dataset.a](b.dataset.id)});
 document.addEventListener('submit',async e=>{if(e.target.id!=='pair')return;e.preventDefault();if(busy)return;busy=true;try{const r=await call('pair',{p_code:(v=>(v.match(/k=([0-9A-Za-z-]{12,14})/)||[,v])[1])($('#code').value)});token=r.token;store.set('token',token);history.replaceState(null,'',location.pathname);render()}catch(x){fail(x)}finally{busy=false}poll()});
 addEventListener('beforeinstallprompt',e=>{e.preventDefault();inst=e;if(S&&token)render()});addEventListener('appinstalled',()=>{inst=null;if(S&&token)render()});
-document.addEventListener('visibilitychange',poll);addEventListener('online',poll);setInterval(poll,10000);setInterval(tick,500);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S&&token)render();poll()});addEventListener('online',poll);setInterval(poll,10000);setInterval(tick,500);
 if(token){try{S=JSON.parse(store.get('state'));if(S)offset=0}catch{}}
 render();poll();
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});

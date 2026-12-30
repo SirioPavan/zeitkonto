@@ -293,3 +293,34 @@ do $$ declare f regprocedure; begin
     execute format('revoke all on function %s from public',f);
     execute format('grant execute on function %s to anon',f);
   end loop; end $$;
+
+-- Erweiterung: Tablet-Sperre
+alter table zk.settings add column lock_on boolean not null default false;
+alter table zk.devices add column guard_seen timestamptz, add column guard_ok boolean;
+
+alter function zk.state(zk.devices) rename to state_base;
+create function zk.state(d zk.devices) returns jsonb language plpgsql set search_path='' as $$
+begin
+  return zk.state_base(d) || jsonb_build_object('lock_on',(select lock_on from zk.settings),
+    'guard',(select jsonb_build_object('ok',x.guard_ok,'seen',x.guard_seen) from zk.devices x
+             where x.role='kind' and x.guard_seen is not null order by x.guard_seen desc limit 1));
+end $$;
+
+-- Meldung des Tablets: Sperre einsatzbereit? Antwort: was gerade gilt
+create function public.zk_ping(p_token text,p_ok boolean) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token);
+begin
+  update zk.devices set guard_seen=now(), guard_ok=p_ok where id=d.id and role='kind';
+  return jsonb_build_object('lock',d.role='kind' and (select lock_on from zk.settings),
+    'now',(extract(epoch from zk.jetzt())*1000)::bigint,
+    'ends',coalesce((select (extract(epoch from zk.ende(x))*1000)::bigint from zk.sessions x where ended_at is null),0),
+    'left',zk.usable(zk.heute()));
+end $$;
+
+create function public.zk_lock(p_token text,p_on boolean) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern');
+begin update zk.settings set lock_on=coalesce(p_on,false) where id=1; return zk.state(d); end $$;
+
+revoke all on function zk.state(zk.devices) from public;
+revoke all on function public.zk_ping(text,boolean), public.zk_lock(text,boolean) from public;
+grant execute on function public.zk_ping(text,boolean), public.zk_lock(text,boolean) to anon;
