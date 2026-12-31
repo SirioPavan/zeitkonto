@@ -492,3 +492,21 @@ end $$;
 revoke all on function public.zk_train(text,int,int) from public;
 grant execute on function public.zk_train(text,int,int) to anon;
 insert into zk.apps(pkg,name,free) values ('com.solocode.anton','ANTON',true),('org.scratch','Scratch',true) on conflict (pkg) do update set free=true;
+
+-- Eltern schreiben eine Taetigkeit direkt gut, ohne Meldung des Kindes
+create function public.zk_log(p_token text,p_activity uuid,p_minutes int) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern'); a zk.activities; m int;
+begin
+  select * into a from zk.activities where id=p_activity and active;
+  if not found then raise exception 'UNBEKANNT'; end if;
+  if a.mode='zeit' then
+    if p_minutes is null or p_minutes not between 5 and 240 then raise exception 'MINUTEN'; end if;
+    m := floor(p_minutes*a.value/30.0);
+  else p_minutes := null; m := a.value; end if;
+  m := least(m,240);
+  insert into zk.claims(day,name,emoji,spent_min,earned_min,credited_min,status,decided_by,decided_at)
+    values (zk.heute(),a.name,a.emoji,p_minutes,m,m,'ja',d.label,now());
+  return zk.state(d);
+end $$;
+revoke all on function public.zk_log(text,uuid,int) from public;
+grant execute on function public.zk_log(text,uuid,int) to anon;
