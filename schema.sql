@@ -431,3 +431,15 @@ begin
 end $$;
 revoke all on function public.zk_ping(text,boolean,date,int,int), public.zk_deduct(text,int,text) from public;
 grant execute on function public.zk_ping(text,boolean,date,int,int), public.zk_deduct(text,int,text) to anon;
+
+-- App-Version des Tablets. Negative Nummer: Version bekannt, Update-Frage noch offen
+alter table zk.devices add column app_ver int;
+do $$ declare s text := pg_get_functiondef('public.zk_ping(text,boolean,date,int,int)'::regprocedure); a text := 'guard_ok=p_ok and p_total is not null where'; begin
+  if position(a in s)=0 then raise exception 'Stelle nicht gefunden'; end if;
+  execute replace(s,a,'guard_ok=p_ok and p_total is not null, app_ver=coalesce(abs(nullif(p_ver,0)),app_ver) where'); end $$;
+create or replace function zk.state(d zk.devices) returns jsonb language plpgsql set search_path='' as $$
+begin
+  return zk.state_base(d) || jsonb_build_object('lock_on',(select lock_on from zk.settings),
+    'guard',(select jsonb_build_object('ok',x.guard_ok,'seen',x.guard_seen,'ver',x.app_ver) from zk.devices x
+             where x.role='kind' and x.guard_seen is not null order by x.guard_seen desc limit 1));
+end $$;

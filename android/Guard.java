@@ -154,7 +154,7 @@ public class Guard extends Service {
         c = (HttpURLConnection) new URL(API).openConnection();
         c.setConnectTimeout(6000); c.setReadTimeout(6000); c.setRequestMethod("POST"); c.setDoOutput(true);
         c.setRequestProperty("apikey", KEY); c.setRequestProperty("Content-Type", "application/json");
-        OutputStream o = c.getOutputStream(); o.write(new JSONObject().put("p_token", token).put("p_ok", ready).put("p_day", day.isEmpty() ? JSONObject.NULL : day).put("p_total", asked).put("p_ver", Update.allowed(Guard.this) || p.getBoolean("updAsked", false) ? 6 : 0).toString().getBytes("UTF-8")); o.close();
+        OutputStream o = c.getOutputStream(); o.write(new JSONObject().put("p_token", token).put("p_ok", ready).put("p_day", day.isEmpty() ? JSONObject.NULL : day).put("p_total", asked).put("p_ver", (Update.allowed(Guard.this) || p.getBoolean("updAsked", false) ? 1 : -1) * Update.own(Guard.this)).toString().getBytes("UTF-8")); o.close();
         boolean ok = c.getResponseCode() == 200;
         InputStream in = ok ? c.getInputStream() : c.getErrorStream();
         String s = ""; if (in != null) { Scanner q = new Scanner(in, "UTF-8").useDelimiter("\\A"); if (q.hasNext()) s = q.next(); }

@@ -110,6 +110,7 @@ public class Main extends Activity {
       if (!token.equals(p.getString("token", null))) { Guard.forget(p); p.edit().putString("token", token).apply(); }
       runOnUiThread(new Runnable() { @Override public void run() { Guard.start(Main.this); } }); // gleicht sofort ab, z. B. nach neuen Punkten
     }
+    @JavascriptInterface public int version() { return Update.own(Main.this); }
     @JavascriptInterface public String perms() {
       boolean bat = ((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName());
       return "{\"usage\":" + Guard.usage(Main.this) + ",\"overlay\":" + Settings.canDrawOverlays(Main.this) + ",\"battery\":" + bat + "}";
