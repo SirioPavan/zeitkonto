@@ -510,3 +510,27 @@ begin
 end $$;
 revoke all on function public.zk_log(text,uuid,int) from public;
 grant execute on function public.zk_log(text,uuid,int) to anon;
+
+-- Weitere Lernapps und Trainer
+alter table zk.apps add column catalog boolean not null default false;
+insert into zk.apps(pkg,name,free,catalog) values ('com.solocode.anton','ANTON',true,true),('org.scratch','Scratch',true,true),('net.gcompris.full','GCompris',true,true),('de.wdr.maus','DieMaus',false,true),('com.duolingo','Duolingo',false,true)
+  on conflict (pkg) do update set catalog=true;
+do $$ declare s text := pg_get_functiondef('public.zk_apps(text,jsonb)'::regprocedure); a text := 'not a.free and'; t text := pg_get_functiondef('zk.state(zk.devices)'::regprocedure); b text := '''learn'',coalesce('; begin
+  if position(a in s)=0 or position(b in t)=0 then raise exception 'Stelle nicht gefunden'; end if;
+  execute replace(s,a,'not a.free and not a.catalog and');
+  execute replace(t,b,'''learn_ids'',coalesce((select jsonb_agg(pkg) from zk.apps where free),''[]''::jsonb),'||b); end $$;
+
+drop function public.zk_train(text,int,int);
+create function public.zk_train(p_token text,p_right int,p_total int,p_kind text default 'mal') returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token); n text := case p_kind when 'mal' then 'Einmaleins' when 'kantone' then 'Kantone' when 'englisch' then 'Englisch' end;
+begin
+  if d.role<>'kind' or n is null then raise exception 'UNBEKANNT'; end if;
+  if p_total=20 and p_right between 18 and 20
+     and (select count(*) from zk.claims where day=zk.heute() and name ~ '^(Einmaleins|Kantone|Englisch), ')<4
+     and not exists(select 1 from zk.claims where name ~ '^(Einmaleins|Kantone|Englisch), ' and created_at>now()-interval '30 seconds') then
+    insert into zk.claims(day,name,emoji,earned_min) values (zk.heute(),n||', '||p_right||' von 20',case p_kind when 'mal' then '🔢' when 'kantone' then '🇨🇭' else '🇬🇧' end,5);
+  end if;
+  return zk.state(d);
+end $$;
+revoke all on function public.zk_train(text,int,int,text) from public;
+grant execute on function public.zk_train(text,int,int,text) to anon;
