@@ -21,11 +21,18 @@ final class Rules {
     }
   }
   /** Zaehlt alles ausser Zeitkonto, Telefon und Family Link. Laeuft dort noch ein Video oder Musik, zaehlt es auch. */
-  static boolean counts(boolean lock, boolean unlocked, String fg, Set<String> free, boolean media) {
-    return lock && unlocked && (fg == null || !free.contains(fg) || media);
+  static boolean counts(boolean lock, boolean unlocked, String fg, Set<String> free, Set<String> learn, boolean media, boolean foreign) {
+    if (!lock || !unlocked) return false;
+    if (fg != null && learn.contains(fg)) return foreign;
+    return fg == null || !free.contains(fg) || media;
   }
-  static int cover(boolean lock, boolean unlocked, long remaining, String fg, Set<String> free, Set<String> blocked) {
-    if (!lock || !unlocked || (fg != null && free.contains(fg))) return NONE;
+  /** Lernapps haben eigenen Ton. Fremder Ton ist, was beim Wechsel in die Lernapp schon lief, z. B. ein Video im kleinen Fenster. */
+  static boolean foreign(boolean old, boolean learnBefore, boolean learnNow, boolean media) {
+    if (!media || !learnNow) return false;
+    return old || !learnBefore;
+  }
+  static int cover(boolean lock, boolean unlocked, long remaining, String fg, Set<String> free, Set<String> learn, boolean foreign, Set<String> blocked) {
+    if (!lock || !unlocked || (fg != null && (free.contains(fg) || learn.contains(fg) && !foreign))) return NONE;
     if (remaining <= 0) return OVER;
     return fg != null && blocked.contains(fg) ? SETTINGS : NONE;
   }

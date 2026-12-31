@@ -51,3 +51,4 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
 .mini{min-height:44px;padding:6px 12px;font-size:15px}
 .inst{min-height:56px;color:var(--board);font-size:18px}
 footer{grid-column:1/-1;text-align:center;color:#fff;font-size:15px;padding-top:4px}
+.apps{display:grid;max-height:52dvh;overflow:auto}.chk{display:flex;align-items:center;gap:14px;min-height:48px;border-top:1px solid var(--line);font-weight:500}.chk:first-child{border:0}.chk input{width:24px;min-height:24px;height:24px;flex:none;accent-color:#1c6b3c}

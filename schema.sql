@@ -443,3 +443,36 @@ begin
     'guard',(select jsonb_build_object('ok',x.guard_ok,'seen',x.guard_seen,'ver',x.app_ver) from zk.devices x
              where x.role='kind' and x.guard_seen is not null order by x.guard_seen desc limit 1));
 end $$;
+
+-- Lernapps: von den Eltern freigestellt, zaehlen nicht und bleiben auch bei abgelaufener Zeit offen
+create table zk.apps(pkg text primary key, name text not null, free boolean not null default false);
+alter table zk.apps enable row level security;
+
+create function public.zk_apps(p_token text,p_apps jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token);
+begin
+  if d.role<>'kind' or jsonb_typeof(p_apps)<>'array' or jsonb_array_length(p_apps) not between 1 and 400 then raise exception 'UNBEKANNT'; end if;
+  delete from zk.apps a where not a.free and not exists(select 1 from jsonb_array_elements(p_apps) e where e->>'p'=a.pkg);
+  insert into zk.apps(pkg,name) select distinct on (e->>'p') left(e->>'p',200), left(coalesce(e->>'n',e->>'p'),60) from jsonb_array_elements(p_apps) e where coalesce(e->>'p','')<>''
+    on conflict (pkg) do update set name=excluded.name;
+  return '{"ok":true}'::jsonb;
+end $$;
+
+create function public.zk_app_free(p_token text,p_pkg text,p_free boolean) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern');
+begin update zk.apps set free=coalesce(p_free,false) where pkg=p_pkg; return zk.state(d); end $$;
+revoke all on function public.zk_apps(text,jsonb), public.zk_app_free(text,text,boolean) from public;
+grant execute on function public.zk_apps(text,jsonb), public.zk_app_free(text,text,boolean) to anon;
+
+do $$ declare s text := pg_get_functiondef('public.zk_ping(text,boolean,date,int,int)'::regprocedure); a text := '''left'',zk.usable(t),'; begin
+  if position(a in s)=0 then raise exception 'Stelle nicht gefunden'; end if;
+  execute replace(s,a,a||'''learn'',coalesce((select jsonb_agg(pkg) from zk.apps where free),''[]''::jsonb),'); end $$;
+
+create or replace function zk.state(d zk.devices) returns jsonb language plpgsql set search_path='' as $$
+begin
+  return zk.state_base(d) || jsonb_build_object('lock_on',(select lock_on from zk.settings),
+    'guard',(select jsonb_build_object('ok',x.guard_ok,'seen',x.guard_seen,'ver',x.app_ver) from zk.devices x
+             where x.role='kind' and x.guard_seen is not null order by x.guard_seen desc limit 1),
+    'learn',coalesce((select jsonb_agg(name order by lower(name)) from zk.apps where free),'[]'::jsonb))
+   || case when d.role='eltern' then jsonb_build_object('apps',coalesce((select jsonb_agg(jsonb_build_object('pkg',pkg,'name',name,'free',free) order by lower(name)) from zk.apps),'[]'::jsonb)) else '{}'::jsonb end;
+end $$;

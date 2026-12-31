@@ -22,7 +22,7 @@ public class Guard extends Service {
   private final Set<String> free = new HashSet<String>(), blocked = new HashSet<String>();
   private final Rules.Meter m = new Rules.Meter();
   private SharedPreferences p; private WindowManager wm; private View cover; private TextView text;
-  private String fg; private long seen, nextUpd, nextPing, lastTick, carry, saved; private volatile boolean pinging; private boolean dead, warned; private String shown = "";
+  private String fg; private long seen, nextUpd, nextPing, lastTick, carry, saved; private volatile boolean pinging; private Set<String> learn = new HashSet<String>(); private boolean dead, warned, foreign, wasLearn = true; private long nextApps; private String shown = "";
 
   static SharedPreferences prefs(Context c) { return c.getSharedPreferences("guard", MODE_PRIVATE); }
   /** Vergisst Verbindung und Zaehler, behaelt aber, was die Eltern bei der Einrichtung schon beantwortet haben. */
@@ -72,6 +72,7 @@ public class Guard extends Service {
   } };
 
   private void load() {
+    learn = new HashSet<String>(p.getStringSet("learn", new HashSet<String>()));
     m.day = p.getString("day", ""); m.total = p.getLong("total", 0); m.sent = p.getLong("sent", 0); m.left = p.getLong("left", 0); m.free = p.getLong("free", 0);
     m.pday = p.getString("pday", ""); m.ptotal = p.getLong("ptotal", 0);
   }
@@ -102,17 +103,39 @@ public class Guard extends Service {
     if (ready) foreground();
     m.roll(today());
     AudioManager au = (AudioManager) getSystemService(AUDIO_SERVICE);
-    if (ready && !first && cover == null && Rules.counts(lock, true, fg, free, au.isMusicActive())) { carry += dt; m.add(m.day, carry / 1000); carry %= 1000; }
+    boolean media = au.isMusicActive(), nowLearn = fg != null && learn.contains(fg);
+    foreign = Rules.foreign(foreign, wasLearn, nowLearn, media); wasLearn = nowLearn;
+    if (ready && !first && cover == null && Rules.counts(lock, true, fg, free, learn, media, foreign)) { carry += dt; m.add(m.day, carry / 1000); carry %= 1000; }
     if (m.total - saved >= 4 || m.total < saved) { saved = m.total; keep(); }
+    if (up >= nextApps) { nextApps = up + 120000; apps(token); }
     if (up >= nextUpd) { nextUpd = up + 1800000; Update.check(this, false); } // haelt sich auch ohne Oeffnen aktuell
     if (up >= nextPing && !pinging) { nextPing = up + 8000; ping(token, ready); }
     long rest = m.remaining();
     if (rest > 300) warned = false;
     if (lock && ready && !warned && rest > 0 && rest <= 300) { warned = true; Toast.makeText(this, "Noch " + Math.max(1, (rest + 59) / 60) + " Min. Bildschirmzeit", Toast.LENGTH_LONG).show(); }
     display(rest);
-    int c = ready ? Rules.cover(lock, true, rest, fg, free, blocked) : Rules.NONE;
+    int c = ready ? Rules.cover(lock, true, rest, fg, free, learn, foreign, blocked) : Rules.NONE;
     if (up < installUntil && fg != null && fg.endsWith("packageinstaller")) c = Rules.NONE;
     if (c == Rules.NONE) hide(); else show(c == Rules.OVER ? "Deine Bildschirmzeit ist um" : "Die Einstellungen sind gesperrt");
+  }
+
+  /** Meldet die startbaren Apps, damit die Eltern Lernapps auswaehlen koennen. Nur bei Aenderungen. */
+  private void apps(final String token) {
+    new Thread(new Runnable() { @Override public void run() {
+      HttpURLConnection c = null;
+      try {
+        android.content.pm.PackageManager pm = getPackageManager(); TreeMap<String, String> all = new TreeMap<String, String>();
+        for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)) { String k = r.activityInfo.packageName; if (!k.equals(getPackageName()) && !blocked.contains(k)) all.put(k, String.valueOf(r.activityInfo.applicationInfo.loadLabel(pm))); }
+        String sig = token.hashCode() + ":" + all.hashCode();
+        if (all.isEmpty() || sig.equals(p.getString("apps", ""))) return;
+        org.json.JSONArray a = new org.json.JSONArray(); for (Map.Entry<String, String> e : all.entrySet()) a.put(new JSONObject().put("p", e.getKey()).put("n", e.getValue()));
+        c = (HttpURLConnection) new URL(API.replace("zk_ping", "zk_apps")).openConnection();
+        c.setConnectTimeout(6000); c.setReadTimeout(8000); c.setRequestMethod("POST"); c.setDoOutput(true); c.setRequestProperty("apikey", KEY); c.setRequestProperty("Content-Type", "application/json");
+        OutputStream o = c.getOutputStream(); o.write(new JSONObject().put("p_token", token).put("p_apps", a).toString().getBytes("UTF-8")); o.close();
+        if (c.getResponseCode() == 200) p.edit().putString("apps", sig).apply();
+      } catch (Exception e) { android.util.Log.i("Zeitkonto", "App-Liste", e); }
+      finally { if (c != null) c.disconnect(); }
+    } }).start();
   }
 
   /** Widget und Benachrichtigung nur anfassen, wenn sich eine Angabe geaendert hat. */
@@ -169,6 +192,8 @@ public class Guard extends Service {
   }
   private void answer(String token, boolean old, long asked, JSONObject j) {
     if (dead || !token.equals(p.getString("token", null))) return;
+    org.json.JSONArray l = j.optJSONArray("learn");
+    if (l != null) { Set<String> n = new HashSet<String>(); for (int k = 0; k < l.length(); k++) n.add(l.optString(k)); if (!n.equals(learn)) { learn = n; p.edit().putStringSet("learn", new HashSet<String>(n)).apply(); } }
     long now = j.optLong("now");
     p.edit().putBoolean("lock", j.optBoolean("lock")).putLong("points", j.optLong("bank") / 60).putLong("pot", j.optLong("pot")).putLong("at", now).putLong("up", SystemClock.elapsedRealtime()).putInt("boot", boot()).putLong("offset", now - System.currentTimeMillis()).apply();
     if (old) { m.pday = ""; m.ptotal = 0; m.free = j.optLong("free"); nextPing = 0; }
