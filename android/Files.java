@@ -28,13 +28,13 @@ final class Files {
         h = (HttpURLConnection) new URL(SRC + f).openConnection(); h.setConnectTimeout(4000); h.setReadTimeout(5000);
         if (h.getResponseCode() == 200) {
           byte[] b = all(h.getInputStream());
-          File t = File.createTempFile("ui", null, c.getFilesDir()); FileOutputStream o = new FileOutputStream(t); o.write(b); o.close(); if (!t.renameTo(k)) t.delete();
+          File t = File.createTempFile("zeitkonto", null, c.getFilesDir()); FileOutputStream o = new FileOutputStream(t); o.write(b); o.close(); if (!t.renameTo(k)) t.delete();
           return b;
         }
-      } catch (IOException e) { android.util.Log.i("Zeitkonto", "Oberflaeche ohne Verbindung"); }
+      } catch (Exception e) { android.util.Log.i("Zeitkonto", "Oberflaeche nicht geladen: " + e); }
       finally { if (h != null) h.disconnect(); }
     }
-    try { return all(k.exists() ? new FileInputStream(k) : c.getAssets().open(f)); } catch (IOException e) { return null; }
+    try { return all(k.exists() ? new FileInputStream(k) : c.getAssets().open(f)); } catch (Exception e) { return null; }
   }
   private static byte[] all(InputStream i) throws IOException {
     try { ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] b = new byte[16384]; int n; while ((n = i.read(b)) > 0) o.write(b, 0, n); return o.toByteArray(); } finally { i.close(); }

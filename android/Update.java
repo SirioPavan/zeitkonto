@@ -19,7 +19,7 @@ public class Update extends BroadcastReceiver {
   }
   static int own(Context c) { try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionCode; } catch (Exception e) { return Integer.MAX_VALUE; } }
 
-  static void check(Context x) {
+  static void check(Context x, final boolean reopen) {
     final Context c = x.getApplicationContext();
     if (busy || SystemClock.elapsedRealtime() < next || !allowed(c)) return;
     busy = true; next = SystemClock.elapsedRealtime() + 60000;
@@ -32,7 +32,7 @@ public class Update extends BroadcastReceiver {
         if (!h.toString().equals(j.getString("sha256"))) return; // noch nicht ueberall verteilt, naechstes Mal
         next = SystemClock.elapsedRealtime() + 600000;
         say(c, "Zeitkonto wird aktualisiert");
-        install(c, apk);
+        install(c, apk, reopen);
       } catch (Exception e) { android.util.Log.i("Zeitkonto", "Update", e); }
       finally { busy = false; }
     } }).start();
@@ -44,7 +44,7 @@ public class Update extends BroadcastReceiver {
       InputStream i = h.getInputStream(); ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] b = new byte[16384]; int n; while ((n = i.read(b)) > 0) o.write(b, 0, n); return o.toByteArray();
     } finally { h.disconnect(); }
   }
-  private static void install(Context c, byte[] apk) throws IOException {
+  private static void install(Context c, byte[] apk, boolean reopen) throws IOException {
     PackageInstaller pi = c.getPackageManager().getPackageInstaller();
     PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
     p.setAppPackageName(c.getPackageName()); p.setSize(apk.length);
@@ -52,7 +52,7 @@ public class Update extends BroadcastReceiver {
     PackageInstaller.Session s = pi.openSession(pi.createSession(p));
     try {
       OutputStream o = s.openWrite("app", 0, apk.length); o.write(apk); s.fsync(o); o.close();
-      Guard.prefs(c).edit().putBoolean("reopen", true).commit();
+      Guard.prefs(c).edit().putBoolean("reopen", reopen).commit();
       int f = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? 0x02000000 : 0); // veraenderlich: Android ergaenzt das Ergebnis
       s.commit(PendingIntent.getBroadcast(c, 7, new Intent(c, Update.class), f).getIntentSender());
     } finally { s.close(); }

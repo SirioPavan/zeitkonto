@@ -22,7 +22,7 @@ public class Guard extends Service {
   private final Set<String> free = new HashSet<String>(), blocked = new HashSet<String>();
   private final Rules.Meter m = new Rules.Meter();
   private SharedPreferences p; private WindowManager wm; private View cover; private TextView text;
-  private String fg; private long seen, nextPing, lastTick, carry, saved; private volatile boolean pinging; private boolean dead, warned; private String shown = "";
+  private String fg; private long seen, nextUpd, nextPing, lastTick, carry, saved; private volatile boolean pinging; private boolean dead, warned; private String shown = "";
 
   static SharedPreferences prefs(Context c) { return c.getSharedPreferences("guard", MODE_PRIVATE); }
   /** Vergisst Verbindung und Zaehler, behaelt aber, was die Eltern bei der Einrichtung schon beantwortet haben. */
@@ -104,6 +104,7 @@ public class Guard extends Service {
     AudioManager au = (AudioManager) getSystemService(AUDIO_SERVICE);
     if (ready && !first && cover == null && Rules.counts(lock, true, fg, free, au.isMusicActive())) { carry += dt; m.add(m.day, carry / 1000); carry %= 1000; }
     if (m.total - saved >= 4 || m.total < saved) { saved = m.total; keep(); }
+    if (up >= nextUpd) { nextUpd = up + 1800000; Update.check(this, false); } // haelt sich auch ohne Oeffnen aktuell
     if (up >= nextPing && !pinging) { nextPing = up + 8000; ping(token, ready); }
     long rest = m.remaining();
     if (rest > 300) warned = false;

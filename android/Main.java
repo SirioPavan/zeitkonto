@@ -40,7 +40,7 @@ public class Main extends Activity {
     w.loadUrl(URL);
   }
   @Override protected void onPause() { super.onPause(); w.onPause(); }
-  @Override protected void onResume() { super.onResume(); w.onResume(); later(); Update.check(this); }
+  @Override protected void onResume() { super.onResume(); w.onResume(); later(); Update.check(this, true); }
   @Override protected void onDestroy() { h.removeCallbacksAndMessages(null); if (box != null) box.dismiss(); w.destroy(); super.onDestroy(); }
 
   @Override protected void onStart() { super.onStart(); Guard.start(this); }
@@ -68,7 +68,7 @@ public class Main extends Activity {
   /** Eine fehlende Erlaubnis nach der anderen. Die Abdeckung kommt zuletzt, weil danach die Einstellungen gesperrt sind. */
   private boolean updates(String title) {
     if (isFinishing() || (box != null && box.isShowing())) return true;
-    if (Update.allowed(this)) { Update.check(this); return false; }
+    if (Update.allowed(this)) { Update.check(this, true); return false; }
     if (Guard.prefs(this).getBoolean("updAsked", false)) return false;
     ask(title + ": Updates", "Erlaube Zeitkonto, seine eigenen Updates zu installieren. Danach geht das bei jedem Start von selbst.", "updates");
     return true;
