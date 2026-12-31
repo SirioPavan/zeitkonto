@@ -534,3 +534,21 @@ begin
 end $$;
 revoke all on function public.zk_train(text,int,int,text) from public;
 grant execute on function public.zk_train(text,int,int,text) to anon;
+
+-- Eltern schreiben Punkte direkt in den Ausflugstopf gut (Buchung mit negativem Betrag). Aendert die Bildschirmzeit nicht
+create function public.zk_pot_add(p_token text,p_points int,p_note text default '') returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern'); n text := left(trim(coalesce(p_note,'')),60);
+begin
+  if p_points is null or p_points not between 1 and 2000 then raise exception 'PUNKTE'; end if;
+  insert into zk.redeemed(day,name,emoji,points,by_label) values (zk.heute(),case when n='' then 'Gutschrift' else 'Gutschrift: '||n end,'🎁',-p_points,d.label);
+  return zk.state(d);
+end $$;
+revoke all on function public.zk_pot_add(text,int,text) from public;
+grant execute on function public.zk_pot_add(text,int,text) to anon;
+-- Eine Gutschrift laesst sich nur zuruecknehmen, solange die Punkte noch im Topf sind
+create or replace function public.zk_redeem_undo(p_token text,p_id uuid) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token,'eltern');
+begin
+  if exists(select 1 from zk.redeemed where id=p_id and points<0 and zk.pot(zk.heute())<-points) then raise exception 'AUSGEGEBEN'; end if;
+  delete from zk.redeemed where id=p_id; return zk.state(d);
+end $$;
