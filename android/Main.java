@@ -110,6 +110,16 @@ public class Main extends Activity {
       if (!token.equals(p.getString("token", null))) { Guard.forget(p); p.edit().putString("token", token).apply(); }
       runOnUiThread(new Runnable() { @Override public void run() { Guard.start(Main.this); } }); // gleicht sofort ab, z. B. nach neuen Punkten
     }
+    @JavascriptInterface public boolean has(String pkg) { return getPackageManager().getLaunchIntentForPackage(pkg) != null; }
+    /** Oeffnet eine Lernapp oder, wenn sie fehlt, ihre Seite im Play Store. */
+    @JavascriptInterface public void store(final String pkg) {
+      if (!pkg.matches("[A-Za-z0-9_.]+")) return;
+      runOnUiThread(new Runnable() { @Override public void run() {
+        Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (i == null) i = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg));
+        try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception e) { Toast.makeText(Main.this, "Play Store nicht gefunden", Toast.LENGTH_LONG).show(); }
+      } });
+    }
     @JavascriptInterface public int version() { return Update.own(Main.this); }
     @JavascriptInterface public String perms() {
       boolean bat = ((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName());

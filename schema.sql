@@ -476,3 +476,19 @@ begin
     'learn',coalesce((select jsonb_agg(name order by lower(name)) from zk.apps where free),'[]'::jsonb))
    || case when d.role='eltern' then jsonb_build_object('apps',coalesce((select jsonb_agg(jsonb_build_object('pkg',pkg,'name',name,'free',free) order by lower(name)) from zk.apps),'[]'::jsonb)) else '{}'::jsonb end;
 end $$;
+
+-- Einmaleins-Trainer: gute Runde ergibt eine Meldung, die Eltern geben sie frei. Hoechstens 4 pro Tag
+create function public.zk_train(p_token text,p_right int,p_total int) returns jsonb language plpgsql security definer set search_path='' as $$
+declare d zk.devices := zk.auth(p_token);
+begin
+  if d.role<>'kind' then raise exception 'UNBEKANNT'; end if;
+  if p_total=20 and p_right between 18 and 20
+     and (select count(*) from zk.claims where day=zk.heute() and emoji='🔢')<4
+     and not exists(select 1 from zk.claims where emoji='🔢' and created_at>now()-interval '30 seconds') then
+    insert into zk.claims(day,name,emoji,earned_min) values (zk.heute(),'Einmaleins, '||p_right||' von 20','🔢',5);
+  end if;
+  return zk.state(d);
+end $$;
+revoke all on function public.zk_train(text,int,int) from public;
+grant execute on function public.zk_train(text,int,int) to anon;
+insert into zk.apps(pkg,name,free) values ('com.solocode.anton','ANTON',true),('org.scratch','Scratch',true) on conflict (pkg) do update set free=true;

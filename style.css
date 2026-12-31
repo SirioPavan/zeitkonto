@@ -52,3 +52,6 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
 .inst{min-height:56px;color:var(--board);font-size:18px}
 footer{grid-column:1/-1;text-align:center;color:#fff;font-size:15px;padding-top:4px}
 .apps{display:grid;max-height:52dvh;overflow:auto}.chk{display:flex;align-items:center;gap:14px;min-height:48px;border-top:1px solid var(--line);font-weight:500}.chk:first-child{border:0}.chk input{width:24px;min-height:24px;height:24px;flex:none;accent-color:#1c6b3c}
+.train{display:grid;gap:12px}.ask{font:700 60px/1.1 C,sans-serif;text-align:center;font-variant-numeric:tabular-nums}.ask b{color:#1c6b3c}#tf{text-align:center;min-height:26px;font-size:20px}#tf .st{font-size:20px}.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.pad button{min-height:60px;font-size:26px}
+@media(max-height:640px){.ask{font-size:42px}.pad button{min-height:48px}}
+.train .step button{width:auto;font-size:15px;padding:6px 14px}
